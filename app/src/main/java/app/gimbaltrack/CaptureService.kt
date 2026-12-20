@@ -1,0 +1,336 @@
+package app.gimbaltrack
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.DisplayMetrics
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import org.opencv.android.Utils
+import org.opencv.core.CvType
+import org.opencv.core.Mat
+import org.opencv.core.Rect
+import org.opencv.imgproc.Imgproc
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Serviço em primeiro plano: captura a tela (o app da câmera Leica fica na frente),
+ * rastreia o alvo e manda comandos ao gimbal. Mostra um painel flutuante pequeno.
+ */
+class CaptureService : Service() {
+    private lateinit var wm: WindowManager
+    private val main = Handler(android.os.Looper.getMainLooper())
+    private val procT = HandlerThread("gt-proc").apply { start() }
+    private val ctlT = HandlerThread("gt-ctl").apply { start() }
+    private lateinit var proc: Handler
+    private lateinit var ctl: Handler
+    private var projection: MediaProjection? = null
+    private var vd: VirtualDisplay? = null
+    private var reader: ImageReader? = null
+    private var capW = 0
+    private var capH = 0
+    private lateinit var prefs: Prefs
+    private lateinit var tracker: TargetTracker
+    private lateinit var controller: Controller
+    @Volatile private var obs: Obs? = null
+    private var lastBgr: Mat? = null
+    private val lock = Any()
+    private var panel: View? = null
+    private var statusTv: TextView? = null
+    private var sel: View? = null
+    private var lastUi = 0L
+    private var lastCtl = 0L
+    private var started = false
+
+    override fun onBind(i: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        proc = Handler(procT.looper)
+        ctl = Handler(ctlT.looper)
+        GimbalHub.init(this)
+        prefs = GimbalHub.prefs
+        try { System.loadLibrary("opencv_java4") } catch (e: Throwable) { }
+        tracker = TargetTracker(this, prefs)
+        controller = Controller(prefs)
+    }
+
+    private fun startFg() {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(NotificationChannel("gt", "GimbalTrack", NotificationManager.IMPORTANCE_LOW))
+        val n: Notification = Notification.Builder(this, "gt")
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentTitle("GimbalTrack ativo")
+            .setContentText("Rastreando por captura de tela")
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(1, n)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+        if (i?.getBooleanExtra("stop", false) == true) { stopSelf(); return START_NOT_STICKY }
+        if (started) return START_NOT_STICKY
+        val code = i?.getIntExtra("code", 0) ?: 0
+        val data = i?.getParcelableExtra<Intent>("data")
+        startFg()
+        if (data == null) { stopSelf(); return START_NOT_STICKY }
+        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projection = mpm.getMediaProjection(code, data)
+        projection!!.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() { main.post { stopSelf() } }
+        }, main)
+        started = true
+        setupCapture()
+        showPanel()
+        lastCtl = System.nanoTime()
+        ctl.postDelayed(ctlRun, 100)
+        return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(c: Configuration) {
+        super.onConfigurationChanged(c)
+        if (!started) return
+        proc.post { tracker.reset(); controller.reset(); obs = null }
+        GimbalHub.stopNow()
+        main.post { removeSel(); setupCapture() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setupCapture() {
+        val dm = DisplayMetrics()
+        wm.defaultDisplay.getRealMetrics(dm)
+        val longSide = max(dm.widthPixels, dm.heightPixels).toFloat()
+        val sc = min(1f, 1024f / longSide)
+        val w = ((dm.widthPixels * sc).toInt() / 2) * 2
+        val h = ((dm.heightPixels * sc).toInt() / 2) * 2
+        val old = reader
+        val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        r.setOnImageAvailableListener({ rd -> onImage(rd) }, proc)
+        capW = w
+        capH = h
+        val v = vd
+        if (v == null) {
+            vd = projection!!.createVirtualDisplay(
+                "gt", w, h, dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, null
+            )
+        } else {
+            v.resize(w, h, dm.densityDpi)
+            v.surface = r.surface
+        }
+        reader = r
+        old?.close()
+    }
+
+    private fun onImage(r: ImageReader) {
+        val img = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return
+        val bgr = Mat()
+        try {
+            val pl = img.planes[0]
+            val rs = pl.rowStride
+            val w = img.width
+            val h = img.height
+            val buf = pl.buffer
+            val bytes = ByteArray(buf.remaining())
+            buf.get(bytes)
+            val full = Mat(h, rs / 4, CvType.CV_8UC4)
+            full.put(0, 0, bytes)
+            val rgba = if (rs / 4 != w) full.submat(0, h, 0, w) else full
+            Imgproc.cvtColor(rgba, bgr, Imgproc.COLOR_RGBA2BGR)
+            if (rgba !== full) rgba.release()
+            full.release()
+        } catch (e: Exception) {
+            img.close(); bgr.release(); return
+        }
+        img.close()
+        val now = System.nanoTime()
+        val o = tracker.process(bgr, now)
+        obs = o
+        synchronized(lock) { lastBgr?.release(); lastBgr = bgr }
+        if (now - lastUi > 200_000_000L) {
+            lastUi = now
+            main.post { updateStatus(o) }
+        }
+    }
+
+    private val ctlRun = object : Runnable {
+        override fun run() {
+            val now = System.nanoTime()
+            val dt = ((now - lastCtl) / 1e9f).coerceIn(0.005f, 0.2f)
+            lastCtl = now
+            val c = controller.step(obs, now, dt)
+            GimbalHub.sendLogical(c[0], c[1])
+            ctl.postDelayed(this, 40)
+        }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun mini(t: String, f: () -> Unit) = Button(this).apply {
+        text = t
+        textSize = 11f
+        isAllCaps = false
+        minWidth = 0
+        minimumWidth = 0
+        setPadding(dp(8), 0, dp(8), 0)
+        setOnClickListener { f() }
+    }
+
+    private fun showPanel() {
+        val ll = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xAA000000.toInt())
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        val st = TextView(this).apply { text = "○ PARADO — toque em Alvo"; setTextColor(Color.LTGRAY); textSize = 13f }
+        statusTv = st
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(mini("◎ Alvo") { onSelect() })
+        row.addView(mini("■ Parar") { onStopTrack() })
+        row.addView(mini("✕ Sair") { stopSelf() })
+        ll.addView(st)
+        ll.addView(row)
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(6); y = dp(80) }
+        var dx = 0f
+        var dy = 0f
+        st.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { dx = e.rawX - lp.x; dy = e.rawY - lp.y }
+                MotionEvent.ACTION_MOVE -> {
+                    lp.x = (e.rawX - dx).toInt()
+                    lp.y = (e.rawY - dy).toInt()
+                    wm.updateViewLayout(ll, lp)
+                }
+            }
+            true
+        }
+        wm.addView(ll, lp)
+        panel = ll
+    }
+
+    private fun updateStatus(o: Obs) {
+        val tv = statusTv ?: return
+        when (o.state) {
+            TState.TRACKING -> { tv.text = "● SEGUINDO ${(o.score * 100).toInt().coerceIn(0, 99)}%"; tv.setTextColor(Color.GREEN) }
+            TState.COASTING -> { tv.text = "● SEGURANDO…"; tv.setTextColor(Color.YELLOW) }
+            TState.SEARCHING -> { tv.text = "● PROCURANDO (gimbal parado)"; tv.setTextColor(0xFFFFA500.toInt()) }
+            TState.IDLE -> { tv.text = "○ ${if (o.msg.isEmpty()) "PARADO — toque em Alvo" else o.msg}"; tv.setTextColor(Color.LTGRAY) }
+        }
+    }
+
+    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+
+    private fun onStopTrack() {
+        proc.post { tracker.reset(); controller.reset(); obs = tracker.snapshotNow() }
+        GimbalHub.stopNow()
+    }
+
+    private fun onSelect() {
+        GimbalHub.stopNow()
+        proc.post {
+            val snap = synchronized(lock) { lastBgr?.clone() }
+            if (snap == null) {
+                main.post { toast("Ainda sem imagem da tela") }
+                return@post
+            }
+            tracker.reset()
+            controller.reset()
+            obs = tracker.snapshotNow()
+            val rgba = Mat()
+            Imgproc.cvtColor(snap, rgba, Imgproc.COLOR_BGR2RGBA)
+            val bmp = Bitmap.createBitmap(snap.cols(), snap.rows(), Bitmap.Config.ARGB_8888)
+            Utils.matToBitmap(rgba, bmp)
+            rgba.release()
+            main.post { showSelect(bmp, snap) }
+        }
+    }
+
+    private fun showSelect(bmp: Bitmap, snap: Mat) {
+        removeSel()
+        val v = SelectView(this, bmp) { rn ->
+            removeSel()
+            if (rn != null) {
+                val r = Rect(
+                    (rn.left * capW).toInt(), (rn.top * capH).toInt(),
+                    ((rn.right - rn.left) * capW).toInt(), ((rn.bottom - rn.top) * capH).toInt()
+                )
+                proc.post {
+                    val ok = tracker.start(snap, r, System.nanoTime())
+                    snap.release()
+                    controller.reset()
+                    obs = tracker.snapshotNow()
+                    if (!ok) main.post { toast("Não consegui iniciar o rastreio") }
+                }
+            } else {
+                snap.release()
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        wm.addView(v, lp)
+        sel = v
+    }
+
+    private fun removeSel() {
+        sel?.let { try { wm.removeView(it) } catch (e: Exception) { } }
+        sel = null
+    }
+
+    override fun onDestroy() {
+        ctl.removeCallbacksAndMessages(null)
+        GimbalHub.stopNow()
+        removeSel()
+        panel?.let { try { wm.removeView(it) } catch (e: Exception) { } }
+        panel = null
+        try { vd?.release() } catch (e: Exception) { }
+        try { reader?.close() } catch (e: Exception) { }
+        try { projection?.stop() } catch (e: Exception) { }
+        proc.post {
+            tracker.reset()
+            synchronized(lock) { lastBgr?.release(); lastBgr = null }
+            procT.quitSafely()
+        }
+        ctlT.quitSafely()
+        super.onDestroy()
+    }
+}
