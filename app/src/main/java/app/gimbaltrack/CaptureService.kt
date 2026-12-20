@@ -7,9 +7,9 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -28,7 +28,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import org.opencv.android.Utils
 import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.Rect
@@ -49,15 +48,18 @@ class CaptureService : Service() {
     private lateinit var ctl: Handler
     private var projection: MediaProjection? = null
     private var vd: VirtualDisplay? = null
-    private var reader: ImageReader? = null
-    private var capW = 0
-    private var capH = 0
+    @Volatile private var reader: ImageReader? = null
     private lateinit var prefs: Prefs
     private lateinit var tracker: TargetTracker
     private lateinit var controller: Controller
     @Volatile private var obs: Obs? = null
-    private var lastBgr: Mat? = null
-    private val lock = Any()
+    @Volatile private var hasFrame = false
+    @Volatile private var selecting = false
+    @Volatile private var selectEpoch = 0
+    // Somente a thread de captura acessa esta solicitação.
+    private data class SelectionRequest(val box: RectF, val epoch: Int)
+    private var pendingSelection: SelectionRequest? = null
+    @Volatile private var trackOverlay: TrackOverlay? = null
     private var panel: View? = null
     private var statusTv: TextView? = null
     private var sel: View? = null
@@ -109,6 +111,7 @@ class CaptureService : Service() {
         }, main)
         started = true
         setupCapture()
+        showTrackOverlay()
         showPanel()
         lastCtl = System.nanoTime()
         ctl.postDelayed(ctlRun, 100)
@@ -118,9 +121,9 @@ class CaptureService : Service() {
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
         if (!started) return
-        proc.post { tracker.reset(); controller.reset(); obs = null }
-        GimbalHub.stopNow()
-        main.post { removeSel(); setupCapture() }
+        cancelSelection()
+        hasFrame = false
+        setupCapture()
     }
 
     @Suppress("DEPRECATION")
@@ -134,8 +137,6 @@ class CaptureService : Service() {
         val old = reader
         val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         r.setOnImageAvailableListener({ rd -> onImage(rd) }, proc)
-        capW = w
-        capH = h
         val v = vd
         if (v == null) {
             vd = projection!!.createVirtualDisplay(
@@ -151,6 +152,7 @@ class CaptureService : Service() {
 
     private fun onImage(r: ImageReader) {
         val img = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return
+        if (r !== reader) { img.close(); return }
         val bgr = Mat()
         try {
             val pl = img.planes[0]
@@ -170,13 +172,53 @@ class CaptureService : Service() {
             img.close(); bgr.release(); return
         }
         img.close()
-        val now = System.nanoTime()
-        val o = tracker.process(bgr, now)
-        obs = o
-        synchronized(lock) { lastBgr?.release(); lastBgr = bgr }
-        if (now - lastUi > 200_000_000L) {
-            lastUi = now
-            main.post { updateStatus(o) }
+        try {
+            if (r !== reader) return
+            hasFrame = true
+            val now = System.nanoTime()
+            if (selecting) {
+                val req = pendingSelection
+                if (req != null) {
+                    pendingSelection = null
+                    if (req.epoch == selectEpoch) {
+                        val n = req.box
+                        val w = bgr.cols()
+                        val h = bgr.rows()
+                        val box = Rect(
+                            (n.left * w).toInt(), (n.top * h).toInt(),
+                            ((n.right - n.left) * w).toInt(), ((n.bottom - n.top) * h).toInt()
+                        )
+                        val ok = tracker.start(bgr, box, now)
+                        controller.reset()
+                        if (req.epoch == selectEpoch) {
+                            obs = tracker.snapshotNow()
+                            main.post {
+                                if (req.epoch == selectEpoch && selecting) {
+                                    selecting = false
+                                    panel?.visibility = View.VISIBLE
+                                    trackOverlay?.visibility = View.VISIBLE
+                                    obs?.let { updateStatus(it) }
+                                    trackOverlay?.invalidate()
+                                    if (!ok) toast("Não consegui iniciar o rastreio")
+                                }
+                            }
+                        }
+                    }
+                }
+                return
+            }
+
+            val o = tracker.process(bgr, now)
+            // A seleção pode ter começado enquanto a inferência estava em execução.
+            if (selecting) return
+            obs = o
+            trackOverlay?.postInvalidateOnAnimation()
+            if (now - lastUi > 200_000_000L) {
+                lastUi = now
+                main.post { if (!selecting) obs?.let { updateStatus(it) } }
+            }
+        } finally {
+            bgr.release()
         }
     }
 
@@ -185,8 +227,12 @@ class CaptureService : Service() {
             val now = System.nanoTime()
             val dt = ((now - lastCtl) / 1e9f).coerceIn(0.005f, 0.2f)
             lastCtl = now
-            val c = controller.step(obs, now, dt)
-            GimbalHub.sendLogical(c[0], c[1])
+            if (selecting) {
+                GimbalHub.sendLogical(0, 0)
+            } else {
+                val c = controller.step(obs, now, dt)
+                if (!selecting) GimbalHub.sendLogical(c[0], c[1])
+            }
             ctl.postDelayed(this, 40)
         }
     }
@@ -241,6 +287,8 @@ class CaptureService : Service() {
     }
 
     private fun updateStatus(o: Obs) {
+        trackOverlay?.visibility = if (!selecting && o.box != null) View.VISIBLE else View.INVISIBLE
+        trackOverlay?.invalidate()
         val tv = statusTv ?: return
         when (o.state) {
             TState.TRACKING -> { tv.text = "● SEGUINDO ${(o.score * 100).toInt().coerceIn(0, 99)}%"; tv.setTextColor(Color.GREEN) }
@@ -252,63 +300,111 @@ class CaptureService : Service() {
 
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
 
-    private fun onStopTrack() {
-        proc.post { tracker.reset(); controller.reset(); obs = tracker.snapshotNow() }
+    private fun onStopTrack() = cancelSelection()
+
+    private fun cancelSelection() {
+        val epoch = ++selectEpoch
+        selecting = true
+        obs = null
         GimbalHub.stopNow()
+        removeSel()
+        trackOverlay?.visibility = View.INVISIBLE
+        panel?.visibility = View.VISIBLE
+        proc.post {
+            pendingSelection = null
+            tracker.reset()
+            controller.reset()
+            if (epoch == selectEpoch) {
+                obs = tracker.snapshotNow().copy(msg = "")
+                main.post {
+                    if (epoch == selectEpoch) {
+                        selecting = false
+                        obs?.let { updateStatus(it) }
+                        trackOverlay?.invalidate()
+                    }
+                }
+            }
+        }
     }
 
     private fun onSelect() {
+        if (selecting) return
+        if (!hasFrame) { toast("Ainda sem imagem da tela"); return }
+        val epoch = ++selectEpoch
+        selecting = true
+        obs = null
         GimbalHub.stopNow()
+        panel?.visibility = View.INVISIBLE
+        trackOverlay?.visibility = View.INVISIBLE
         proc.post {
-            val snap = synchronized(lock) { lastBgr?.clone() }
-            if (snap == null) {
-                main.post { toast("Ainda sem imagem da tela") }
-                return@post
-            }
+            pendingSelection = null
             tracker.reset()
             controller.reset()
-            obs = tracker.snapshotNow()
-            val rgba = Mat()
-            Imgproc.cvtColor(snap, rgba, Imgproc.COLOR_BGR2RGBA)
-            val bmp = Bitmap.createBitmap(snap.cols(), snap.rows(), Bitmap.Config.ARGB_8888)
-            Utils.matToBitmap(rgba, bmp)
-            rgba.release()
-            main.post { showSelect(bmp, snap) }
+        }
+        showSelect(epoch)
+    }
+
+    /** Camada de seleção toca na tela ao vivo, sem bitmap e sem tomar foco da câmera. */
+    private fun showSelect(epoch: Int) {
+        removeSel()
+        val v = SelectView(this) { rn ->
+            if (epoch != selectEpoch) return@SelectView
+            removeSel()
+            if (rn == null) {
+                cancelSelection()
+            } else {
+                // Espere a remoção do desenho; initialize no próximo quadro ao vivo.
+                // Enquanto espera, nenhuma observação antiga move o gimbal.
+                proc.postDelayed({
+                    if (epoch == selectEpoch && selecting) {
+                        pendingSelection = SelectionRequest(RectF(rn), epoch)
+                    }
+                }, 80)
+                main.postDelayed({
+                    if (epoch == selectEpoch && selecting) {
+                        cancelSelection()
+                        toast("Sem quadro para selecionar o alvo. Tente novamente.")
+                    }
+                }, 2500)
+            }
+        }
+        try {
+            wm.addView(v, fullOverlayParams(touchable = true))
+            sel = v
+        } catch (e: Exception) {
+            cancelSelection()
+            toast("Não foi possível abrir a seleção do alvo")
         }
     }
 
-    private fun showSelect(bmp: Bitmap, snap: Mat) {
-        removeSel()
-        val v = SelectView(this, bmp) { rn ->
-            removeSel()
-            if (rn != null) {
-                val r = Rect(
-                    (rn.left * capW).toInt(), (rn.top * capH).toInt(),
-                    ((rn.right - rn.left) * capW).toInt(), ((rn.bottom - rn.top) * capH).toInt()
-                )
-                proc.post {
-                    val ok = tracker.start(snap, r, System.nanoTime())
-                    snap.release()
-                    controller.reset()
-                    obs = tracker.snapshotNow()
-                    if (!ok) main.post { toast("Não consegui iniciar o rastreio") }
-                }
-            } else {
-                snap.release()
-            }
+    private fun showTrackOverlay() {
+        val v = TrackOverlay(this) { if (selecting) null else obs }
+        try {
+            v.visibility = View.INVISIBLE
+            wm.addView(v, fullOverlayParams(touchable = false))
+            trackOverlay = v
+        } catch (e: Exception) {
+            toast("Não foi possível exibir o indicador de alvo")
         }
-        val lp = WindowManager.LayoutParams(
+    }
+
+    private fun fullOverlayParams(touchable: Boolean): WindowManager.LayoutParams {
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        return WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        )
-        if (Build.VERSION.SDK_INT >= 28) {
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            // Transparência abaixo do limite padrão de obscurecimento do Android.
+            // Assim, o indicador não consome nem bloqueia os toques da câmera.
+            if (!touchable) alpha = 0.7f
         }
-        wm.addView(v, lp)
-        sel = v
     }
 
     private fun removeSel() {
@@ -317,17 +413,24 @@ class CaptureService : Service() {
     }
 
     override fun onDestroy() {
+        selecting = true
+        selectEpoch++
+        obs = null
         ctl.removeCallbacksAndMessages(null)
         GimbalHub.stopNow()
         removeSel()
+        trackOverlay?.let { try { wm.removeView(it) } catch (e: Exception) { } }
+        trackOverlay = null
         panel?.let { try { wm.removeView(it) } catch (e: Exception) { } }
         panel = null
         try { vd?.release() } catch (e: Exception) { }
-        try { reader?.close() } catch (e: Exception) { }
+        val oldReader = reader
+        reader = null
+        try { oldReader?.close() } catch (e: Exception) { }
         try { projection?.stop() } catch (e: Exception) { }
         proc.post {
             tracker.reset()
-            synchronized(lock) { lastBgr?.release(); lastBgr = null }
+            pendingSelection = null
             procT.quitSafely()
         }
         ctlT.quitSafely()

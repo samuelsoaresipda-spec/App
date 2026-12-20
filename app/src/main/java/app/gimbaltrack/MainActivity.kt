@@ -152,8 +152,8 @@ class MainActivity : Activity() {
         root.addView(label("4) Iniciar"))
         root.addView(btn("INICIAR RASTREIO (captura de tela)") { startFlow() }.apply { textSize = 16f })
         root.addView(TextView(this).apply {
-            text = "Depois de iniciar, o app abre a câmera Leica. Toque em ◎ Alvo no painel flutuante, " +
-                "desenhe um retângulo no alvo e comece a gravar pelo botão da própria câmera."
+            text = "Autorize a captura da tela inteira. Na câmera, toque em ◎ Alvo no painel flutuante, " +
+                "toque ou desenhe o retângulo sobre o alvo ao vivo e grave pelo botão da câmera."
             textSize = 12f
             setPadding(0, dp(8), 0, 0)
         })

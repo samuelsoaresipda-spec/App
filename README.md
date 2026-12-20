@@ -12,8 +12,9 @@ Rastreio de alvo + controle suave do gimbal (protocolo extraído do app base), u
 1. Abra o app → **Conectar ao gimbal** (ligue o gimbal; feche o Hohem Joy antes).
 2. **Teste de direção**: segure ▶ ◀ ▲ ▼. Se a câmera for para o lado errado, marque *Inverter*;
    se pan/tilt estiverem trocados, marque *Trocar eixos*; se nada mexer, tente *Comando 0x6E*.
-3. **Iniciar rastreio** → permita captura de **tela inteira** (ou só do app da câmera).
-4. Na câmera, toque em **◎ Alvo**, desenhe um retângulo no alvo e grave pelo botão da câmera.
+3. **Iniciar rastreio** → permita captura de **tela inteira** para alinhar seleção e retângulo com a câmera.
+4. Na câmera, toque em **◎ Alvo**, toque ou desenhe um retângulo diretamente na câmera ao vivo e grave pelo botão da câmera.
+5. O retângulo verde acompanha o alvo; amarelo durante a retenção breve e oculto na busca. O indicador não captura os toques.
 
 ## Como evita perder o alvo e o "rastreio fantasma"
 - Cada quadro precisa passar em 5 testes (confiança, visibilidade, tamanho, salto, cor do alvo).
