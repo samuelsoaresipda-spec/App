@@ -212,7 +212,7 @@ class CaptureService : Service() {
                             (n.left * w).toInt(), (n.top * h).toInt(),
                             ((n.right - n.left) * w).toInt(), ((n.bottom - n.top) * h).toInt()
                         )
-                        val ok = tracker.start(bgr, box, now)
+                        val ok = tracker.start(bgr, box, receivedNs)
                         controller.reset()
                         if (req.epoch == selectEpoch) {
                             obs = tracker.snapshotNow().copy(receivedNs = receivedNs)
@@ -232,7 +232,7 @@ class CaptureService : Service() {
                 return
             }
 
-            val o = tracker.process(bgr, now)
+            val o = tracker.process(bgr, receivedNs)
             val finished = System.nanoTime()
             if (o.state == TState.IDLE) {
                 samples = 0; lastWindow = 0; totalNs = 0; metrics = ""
@@ -355,7 +355,7 @@ class CaptureService : Service() {
         }
         when (o.state) {
             TState.TRACKING -> { tv.text = "● SEGUINDO ${(o.score * 100).toInt().coerceIn(0, 99)}%"; tv.setTextColor(LabStyle.mint) }
-            TState.COASTING -> { tv.text = "● SEGURANDO…"; tv.setTextColor(Color.YELLOW) }
+            TState.COASTING -> { tv.text = "● CONFERINDO"; tv.setTextColor(Color.YELLOW) }
             TState.SEARCHING -> { tv.text = "● PROCURANDO"; tv.setTextColor(0xFFFFA500.toInt()) }
             TState.IDLE -> { tv.text = "○ ${if (o.msg.isEmpty()) "PARADO — toque em Alvo" else o.msg}"; tv.setTextColor(Color.LTGRAY) }
         }

@@ -27,7 +27,7 @@ class Controller(private val s: Prefs) {
 
     private fun law(ax: Int, e: Float, v: Float, dt: Float): Float {
         val dz = s.deadzone / 1000f
-        val el = e + (s.lead / 1000f) * v
+        val el = e
         val a = abs(el)
         if (a < dz && abs(v) < 0.05f) {
             integ[ax] *= 0.9f
@@ -46,14 +46,15 @@ class Controller(private val s: Prefs) {
         val tracking = o != null && o.state == TState.TRACKING
         val coasting = o != null && o.state == TState.COASTING
         if (tracking && o != null) {
-            val age = ((nowNs - o.tNs) / 1e9f).coerceIn(0f, 0.15f)
-            val ex = ((o.cx + o.vx * age) - 0.5f) * 2f
-            val ey = ((o.cy + o.vy * age) - 0.5f) * 2f
+            val age = ((nowNs - o.receivedNs) / 1e9f).coerceIn(0f, 0.15f)
+            val ex = ((o.cx + Motion.offset(o.vx, age, s.lead)) - 0.5f) * 2f
+            val ey = ((o.cy + Motion.offset(o.vy, age, s.lead)) - 0.5f) * 2f
             t[0] = law(0, ex, o.vx * 2f, dt) * maxU
             t[1] = -law(1, ey, o.vy * 2f, dt) * maxU
         } else if (coasting) {
-            t[0] = out[0] * 0.8f
-            t[1] = out[1] * 0.8f
+            integ.fill(0f)
+            flt[0] *= .55f
+            flt[1] *= .55f
         } else {
             integ.fill(0f)
             flt[0] *= 0.6f

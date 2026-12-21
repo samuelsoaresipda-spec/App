@@ -19,7 +19,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="GimbalTrack Lab"
+        android:label="GimbalTrack Motion"
         android:icon="@drawable/lab_icon"
         android:theme="@android:style/Theme.Material.NoActionBar">
 

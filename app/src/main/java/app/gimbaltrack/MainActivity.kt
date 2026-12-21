@@ -193,14 +193,14 @@ class MainActivity : Activity() {
             clipToOutline = true
         }, LinearLayout.LayoutParams(dp(46), dp(46)))
         head.addView(TextView(this).apply {
-            text = "GimbalTrack Lab"
+            text = "GimbalTrack Motion"
             textSize = 21f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setPadding(dp(10), 0, 0, 0)
             setTextColor(LabStyle.white)
         }, lpw())
         head.addView(TextView(this).apply {
-            text = "1.0.2"
+            text = "1.0.3"
             textSize = 13f
             setTextColor(LabStyle.muted)
         })

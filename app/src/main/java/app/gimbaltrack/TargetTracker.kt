@@ -42,8 +42,6 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
     private companion object {
         const val COAST_FRAMES = 6
         const val SEARCH_TIMEOUT_S = 25f
-        const val FA = 0.6f   // alfa do filtro alfa-beta
-        const val FB = 0.15f  // beta do filtro alfa-beta
     }
 
     private var vit: TrackerVit? = null
@@ -52,7 +50,6 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
 
     var state = TState.IDLE
         private set
-    private var refBox = Rect(0, 0, 1, 1)
     private var refHist: Mat? = null
     private var recentHist: Mat? = null
     private var refTmpl: Mat? = null
@@ -65,16 +62,17 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
     private var bad = 0
     private var areaEma = 0f
     private var searchStart = 0L
-    private var candHits = 0
-    private var candCx = 0f
-    private var candCy = 0f
+    private val confirm = Confirmation()
+    private var lastGood = 0L
+    private var lastScan = 0L
+    private var mx = .5f
+    private var my = .5f
     private var frameNo = 0
     private var score = 0f
     private var lastDist = 0.0
     private var msg = ""
     private var lastBox: TrackBox? = null
 
-    private fun cp(r: Rect) = Rect(r.x, r.y, r.width, r.height)
 
     private fun clampRect(r: Rect, w: Int, h: Int): Rect {
         val x = max(0, r.x)
@@ -205,7 +203,10 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
 
     private fun appearance(h: Mat): Double = min(cmp(h, refHist), cmp(h, recentHist ?: refHist))
 
-    private fun crop(bgr: Mat, r: Rect): Mat = Mat(bgr, clampRect(r, bgr.cols(), bgr.rows())).clone()
+    private fun crop(bgr: Mat, r: Rect): Mat {
+        val roi = Mat(bgr, clampRect(r, bgr.cols(), bgr.rows()))
+        return try { roi.clone() } finally { roi.release() }
+    }
 
     private fun rememberBox(r: Rect, w: Int, h: Int) {
         val c = clampRect(r, w, h)
@@ -221,13 +222,14 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
     fun reset() {
         state = TState.IDLE
         lastBox = null
+        hasRecent = false
         msg = ""
         patternRef?.release(); patternRef = null
         refHist?.release(); refHist = null
         recentHist?.release(); recentHist = null
         refTmpl?.release(); refTmpl = null
         recentTmpl?.release(); recentTmpl = null
-        vx = 0f; vy = 0f; bad = 0; areaEma = 0f; lastT = 0L; candHits = 0; score = 0f
+        vx = 0f; vy = 0f; bad = 0; areaEma = 0f; lastT = 0L; confirm.clear(); score = 0f; lastScan = 0L; frameNo = 0
     }
 
     fun start(bgr: Mat, r: Rect, now: Long): Boolean {
@@ -244,10 +246,9 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
         adaptLight = usingNano && prefs.adaptLight
         val ref = inner(bgr, c) ?: return false
         referenceLight = try {
-            if (adaptLight) patternRef = pattern(ref)
+            if (usingNano) patternRef = pattern(ref)
             light(ref)
         } finally { ref.release() }
-        refBox = cp(c)
         rememberBox(c, bgr.cols(), bgr.rows())
         refHist = hist(bgr, c)
         recentHist = hist(bgr, c)
@@ -255,7 +256,7 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
         recentTmpl = crop(bgr, c)
         cx = (c.x + c.width / 2f) / bgr.cols()
         cy = (c.y + c.height / 2f) / bgr.rows()
-        vx = 0f; vy = 0f; bad = 0; lastT = now
+        vx = 0f; vy = 0f; bad = 0; lastT = now; lastGood = now; mx = cx; my = cy
         areaEma = c.width.toFloat() * c.height
         score = 1f
         state = TState.TRACKING
@@ -277,27 +278,33 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
                 score = if (ok) trkScore() else 0f
                 if (ok && judge(bgr, nb, w, h, dt)) {
                     accept(nb, bgr, w, h, dt)
+                    lastGood = now
+                    confirm.clear()
                     bad = 0
                     state = TState.TRACKING
                     msg = "Seguindo"
                 } else {
                     bad++
-                    cx += vx * dt; cy += vy * dt
-                    vx *= 0.85f; vy *= 0.85f
-                    if (bad <= COAST_FRAMES) {
+                    if (bad == 1) {
+                        searchStart = now
+                        confirm.clear()
+                    }
+                    if (bad <= COAST_FRAMES && now - lastGood <= 320_000_000L) {
                         state = TState.COASTING
-                        msg = "Segurando…"
+                        msg = "Conferindo"
+                        if (usingNano) searchStep(bgr, now, w, h, true)
                     } else {
                         state = TState.SEARCHING
-                        searchStart = now
-                        candHits = 0
                         msg = "Procurando o alvo…"
+                        searchStep(bgr, now, w, h)
                     }
                 }
             } else {
                 searchStep(bgr, now, w, h)
             }
         } catch (e: Exception) {
+            if (state != TState.SEARCHING) searchStart = now
+            confirm.clear()
             msg = "Erro: ${e.message}"
             state = TState.SEARCHING
         }
@@ -308,7 +315,7 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
         val rigor = prefs.rigor / 100f
         val minScore = 0.25f + 0.35f * rigor
         val histMax = 0.66 - 0.26 * rigor
-        if (score < minScore) return false
+        if (!score.isFinite() || score < minScore) return false
         val inter = clampRect(nb, w, h)
         val vis = (inter.width.toFloat() * inter.height) / max(1f, nb.width.toFloat() * nb.height)
         if (vis < 0.6f) return false
@@ -321,7 +328,14 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
         val hh = hist(bgr, nb) ?: return false
         lastDist = appearance(hh)
         hh.release()
-        if (lastDist <= histMax) return true
+        if (lastDist <= histMax) {
+            // A sudden change in the centre needs corroboration even at a high Nano score.
+            if (usingNano && lastDist > histMax * .92 && patternRef != null) {
+                val roi = inner(bgr, nb) ?: return false
+                return try { sameTexture(roi) } finally { roi.release() }
+            }
+            return true
+        }
         if (!adaptLight || score < 0.75f) return false
         val residual = hypot((ncx - cx - vx * dt) * w, (ncy - cy - vy * dt) * h)
         return residual <= 0.32f * min(nb.width, nb.height) && brightnessMatch(bgr, nb, histMax)
@@ -331,91 +345,105 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
         rememberBox(nb, w, h)
         val mcx = (nb.x + nb.width / 2f) / w
         val mcy = (nb.y + nb.height / 2f) / h
-        val pcx = cx + vx * dt
-        val pcy = cy + vy * dt
-        val rx = mcx - pcx
-        val ry = mcy - pcy
-        cx = pcx + FA * rx
-        cy = pcy + FA * ry
-        vx = (vx + (FB / dt) * rx).coerceIn(-2f, 2f)
-        vy = (vy + (FB / dt) * ry).coerceIn(-2f, 2f)
+        if (bad > 0 || dt > .18f) {
+            vx = 0f; vy = 0f; cx = mcx; cy = mcy
+        } else {
+            vx = Motion.velocity(vx, mcx - mx, dt, nb.width.toFloat() / w)
+            vy = Motion.velocity(vy, mcy - my, dt, nb.height.toFloat() / h)
+            cx += .80f * (mcx - cx)
+            cy += .80f * (mcy - cy)
+        }
+        mx = mcx; my = mcy
         val area = nb.width.toFloat() * nb.height
         areaEma = if (areaEma == 0f) area else 0.9f * areaEma + 0.1f * area
-        if (score > 0.6f && lastDist < 0.3 && frameNo % 20 == 0) {
+        if (bad == 0 && score > 0.75f && lastDist < 0.28 && frameNo % 10 == 0) {
             recentHist?.release(); recentHist = hist(bgr, nb)
             recentTmpl?.release(); recentTmpl = crop(bgr, nb)
+            hasRecent = true
         }
     }
 
     private class Cand(val rect: Rect, val score: Double)
 
-    private fun findCandidate(bgr: Mat): Cand? {
-        val half = 0.5
+    private fun findCandidate(bgr: Mat, region: Rect, local: Boolean): Cand? {
+        val roi = Mat(bgr, region)
         val small = Mat()
-        Imgproc.resize(bgr, small, Size(), half, half, Imgproc.INTER_AREA)
-        val refArea = max(1f, refBox.width.toFloat() * refBox.height)
-        val ratio = sqrt(max(areaEma, 1f) / refArea).toDouble().coerceIn(0.4, 2.5)
+        val t = Mat()
+        val res = Mat()
+        val half = .5
+        val histMax = (0.66 - 0.26 * (prefs.rigor / 100f)) * .85
+        val scales = if (local) doubleArrayOf(1.0) else doubleArrayOf(1.0, .8, 1.25)
         var best: Cand? = null
-        for (tm in listOf(refTmpl, recentTmpl)) {
-            if (tm == null) continue
-            for (sc in doubleArrayOf(0.8, 1.0, 1.25)) {
-                val t = Mat()
-                Imgproc.resize(tm, t, Size(), ratio * sc * half, ratio * sc * half, Imgproc.INTER_AREA)
-                if (t.cols() < 12 || t.rows() < 12 || t.cols() >= small.cols() || t.rows() >= small.rows()) {
-                    t.release(); continue
-                }
-                val res = Mat()
-                Imgproc.matchTemplate(small, t, res, Imgproc.TM_CCOEFF_NORMED)
-                val mm = Core.minMaxLoc(res)
-                if (best == null || mm.maxVal > best.score) {
-                    best = Cand(
-                        Rect((mm.maxLoc.x / half).toInt(), (mm.maxLoc.y / half).toInt(),
-                            (t.cols() / half).toInt(), (t.rows() / half).toInt()),
-                        mm.maxVal
-                    )
-                }
-                t.release(); res.release()
+        try {
+            Imgproc.resize(roi, small, Size(), half, half, Imgproc.INTER_AREA)
+            for (tm in listOf(refTmpl, recentTmpl)) {
+                if (tm == null || (tm === recentTmpl && !hasRecent)) continue
+                // Each template has its own scale. Ignore the outer background for local recovery.
+                val ratio = sqrt(max(areaEma, 1f).toDouble() / tm.total()).coerceIn(.4, 2.5)
+                val dx = if (local) tm.cols() / 6 else 0
+                val dy = if (local) tm.rows() / 6 else 0
+                val core = tm.submat(dy, tm.rows()-dy, dx, tm.cols()-dx)
+                try {
+                    for (sc in scales) {
+                        val scale = sc * ratio
+                        if (core.cols()*scale < 16 || core.rows()*scale < 16) continue
+                        Imgproc.resize(core, t, Size(), scale * half, scale * half, Imgproc.INTER_AREA)
+                        if (t.cols() >= small.cols() || t.rows() >= small.rows()) continue
+                        // Constant templates match every location with normalized correlation.
+                        val texture = pattern(t) ?: continue
+                        texture.release()
+                        Imgproc.matchTemplate(small, t, res, Imgproc.TM_CCOEFF_NORMED)
+                        val mm = Core.minMaxLoc(res)
+                        val threshold = if (local) .75 else .68
+                        if (!mm.maxVal.isFinite() || mm.maxVal < threshold || mm.maxVal <= (best?.score ?: 0.0)) continue
+                        val r = Rect(region.x + (mm.maxLoc.x / half - dx*scale).toInt(),
+                            region.y + (mm.maxLoc.y / half - dy*scale).toInt(),
+                            (tm.cols()*scale).toInt(), (tm.rows()*scale).toInt())
+                        if (r.x < 0 || r.y < 0 || r.x+r.width > bgr.cols() || r.y+r.height > bgr.rows()) continue
+                        val h = hist(bgr, r) ?: continue
+                        val valid = try { appearance(h) <= histMax && cmp(h, refHist) <= histMax * 1.15 }
+                            finally { h.release() }
+                        if (valid) best = Cand(r, mm.maxVal)
+                    }
+                } finally { core.release() }
             }
-        }
-        small.release()
-        return best
+            return best
+        } finally { roi.release(); small.release(); t.release(); res.release() }
     }
 
-    private fun searchStep(bgr: Mat, now: Long, w: Int, h: Int) {
-        vx = 0f; vy = 0f
+    private var hasRecent = false
+
+    private fun searchStep(bgr: Mat, now: Long, w: Int, h: Int, local: Boolean = false) {
         if ((now - searchStart) / 1e9f > SEARCH_TIMEOUT_S) {
-            state = TState.IDLE
+            reset()
             msg = "Alvo perdido — selecione de novo"
             return
         }
-        msg = "Procurando o alvo…"
-        if (frameNo % 3 != 0) return
-        val c = findCandidate(bgr)
-        if (c == null) { candHits = 0; return }
-        val r = clampRect(c.rect, w, h)
-        val hh = hist(bgr, r)
-        val d = if (hh != null) appearance(hh) else 1.0
-        hh?.release()
-        val histMax = 0.66 - 0.26 * (prefs.rigor / 100f)
-        if (c.score >= 0.68 && d <= histMax * 0.85 && r.width >= 12 && r.height >= 12) {
-            val ncx = (r.x + r.width / 2f) / w
-            val ncy = (r.y + r.height / 2f) / h
-            candHits = if (candHits > 0 && hypot(ncx - candCx, ncy - candCy) < 0.08f) candHits + 1 else 1
-            candCx = ncx
-            candCy = ncy
-            if (candHits >= 3) {
-                trkInit(bgr, r)
-                rememberBox(r, w, h)
-                cx = ncx; cy = ncy; vx = 0f; vy = 0f
-                bad = 0
-                areaEma = r.width.toFloat() * r.height
-                score = c.score.toFloat()
-                state = TState.TRACKING
-                msg = "Alvo recuperado"
-                candHits = 0
-            }
-        } else {
-            candHits = 0
-        }
+        if (!local && confirm.hits == 0 && now - lastScan < 100_000_000L) return
+        lastScan = now
+        val region = if (local) {
+            val box = lastBox ?: return
+            val px = (mx + Motion.offset(vx, (now-lastGood)/1e9f, 0)) * w
+            val py = (my + Motion.offset(vy, (now-lastGood)/1e9f, 0)) * h
+            val rx = max(40, ((box.right-box.left)*w*1.6f).toInt())
+            val ry = max(40, ((box.bottom-box.top)*h*1.6f).toInt())
+            clampRect(Rect(px.toInt()-rx, py.toInt()-ry, 2*rx, 2*ry), w, h)
+        } else Rect(0,0,w,h)
+        val c = findCandidate(bgr, region, local)
+        if (c == null) { confirm.clear(); return }
+        val r = c.rect
+        val nx = (r.x + r.width / 2f) / w
+        val ny = (r.y + r.height / 2f) / h
+        if (!confirm.add(nx, ny, now)) return
+        trkInit(bgr, r)
+        rememberBox(r, w, h)
+        mx = nx; my = ny; cx = nx; cy = ny; vx = 0f; vy = 0f
+        lastGood = now
+        bad = 0
+        areaEma = r.width.toFloat() * r.height
+        score = c.score.toFloat()
+        state = TState.TRACKING
+        msg = "Alvo recuperado"
+        confirm.clear()
     }
 }
