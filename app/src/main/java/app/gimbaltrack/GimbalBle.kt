@@ -36,7 +36,7 @@ class GimbalBle(private val ctx: Context) {
     private val mgr = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
-    private var gatt: BluetoothGatt? = null
+    @Volatile private var gatt: BluetoothGatt? = null
     private var wch: BluetoothGattCharacteristic? = null
     private var inFlight = false
     private var lastWriteAt = 0L
@@ -89,6 +89,7 @@ class GimbalBle(private val ctx: Context) {
 
     private val cb = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (g !== gatt) return
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 onState?.invoke("Conectado, procurando serviços…")
                 try { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) } catch (e: Exception) { }
@@ -96,6 +97,7 @@ class GimbalBle(private val ctx: Context) {
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 ready = false
                 wch = null
+                synchronized(lock) { inFlight = false; pending = null }
                 onState?.invoke("Desconectado (status $status)")
                 try { g.close() } catch (e: Exception) { }
                 if (gatt === g) gatt = null
@@ -103,6 +105,7 @@ class GimbalBle(private val ctx: Context) {
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (g !== gatt) return
             var ch: BluetoothGattCharacteristic? = null
             var nt: BluetoothGattCharacteristic? = null
             for (s in g.services) {
@@ -124,7 +127,7 @@ class GimbalBle(private val ctx: Context) {
                         d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                         g.writeDescriptor(d)
                     }
-                    main.postDelayed({ markReady() }, 1500)
+                    main.postDelayed({ if (g === gatt) markReady() }, 1500)
                     return
                 } catch (e: Exception) { }
             }
@@ -132,10 +135,12 @@ class GimbalBle(private val ctx: Context) {
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            if (g !== gatt) return
             markReady()
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+            if (g !== gatt) return
             synchronized(lock) {
                 inFlight = false
                 val p = pending
@@ -168,7 +173,11 @@ class GimbalBle(private val ctx: Context) {
         if (!ready) return
         synchronized(lock) {
             val now = SystemClock.elapsedRealtime()
-            if (!inFlight || now - lastWriteAt > 150) doWrite(data) else pending = data
+            if (!inFlight || now - lastWriteAt > 150) {
+                // On timeout, discard a superseded command before writing the newest one.
+                pending = null
+                doWrite(data)
+            } else pending = data
         }
     }
 }

@@ -30,6 +30,23 @@ class MainActivity : Activity() {
     private val reqPerm = 1002
     private val reqNotif = 1003
     private val testSpeed = 120
+    private var visualOnly = true
+    private var held: Runnable? = null
+
+    private fun releaseButton() {
+        held?.let { ui.removeCallbacks(it); GimbalHub.stopNow() }
+        held = null
+    }
+
+    override fun onPause() {
+        releaseButton()
+        super.onPause()
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        out.putBoolean("visualOnly", visualOnly)
+        super.onSaveInstanceState(out)
+    }
 
     private fun lpw() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -38,6 +55,7 @@ class MainActivity : Activity() {
     private fun btn(t: String, f: () -> Unit) = Button(this).apply {
         text = t
         isAllCaps = false
+        minWidth = 0
         setOnClickListener { f() }
     }
 
@@ -76,16 +94,26 @@ class MainActivity : Activity() {
         val b = Button(this).apply { text = label; textSize = 20f }
         val r = object : Runnable {
             override fun run() {
+                if (held !== this || !GimbalHub.ble.ready || CaptureService.active) {
+                    releaseButton()
+                    return
+                }
                 GimbalHub.sendLogical(pan * testSpeed, tilt * testSpeed)
                 ui.postDelayed(this, 40)
             }
         }
         b.setOnTouchListener { v, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { ui.post(r); v.isPressed = true }
+                MotionEvent.ACTION_DOWN -> {
+                    releaseButton()
+                    when {
+                        CaptureService.active -> toast("Encerre a captura para testar as setas")
+                        !GimbalHub.ble.ready -> toast("Conecte o M7 primeiro")
+                        else -> { held = r; ui.post(r); v.isPressed = true }
+                    }
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    ui.removeCallbacks(r)
-                    GimbalHub.stopNow()
+                    if (held === r) releaseButton()
                     v.isPressed = false
                 }
             }
@@ -96,6 +124,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        visualOnly = b?.getBoolean("visualOnly", true) ?: true
         GimbalHub.init(this)
         prefs = GimbalHub.prefs
         Protocol.selfTest().let { if (!it) toast("Aviso: autoteste do protocolo falhou") }
@@ -104,7 +133,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(28), dp(16), dp(28))
         }
-        root.addView(TextView(this).apply { text = "GimbalTrack"; textSize = 26f })
+        root.addView(TextView(this).apply { text = "GimbalTrack Lab"; textSize = 26f })
         tv = TextView(this).apply {
             text = if (GimbalHub.ble.ready) "Gimbal pronto: ${GimbalHub.ble.deviceName}" else "Desconectado"
             setPadding(0, dp(8), 0, dp(8))
@@ -112,10 +141,32 @@ class MainActivity : Activity() {
         root.addView(tv)
         GimbalHub.ble.onState = { m -> runOnUiThread { tv.text = m } }
 
-        root.addView(btn("1) Conectar ao gimbal") { connectFlow() })
-        root.addView(btn("Desconectar") { GimbalHub.stopNow(); GimbalHub.ble.close(); tv.text = "Desconectado" })
-
-        root.addView(label("2) Teste de direção (segure o botão)"))
+        check(root, "Usar NanoTrack (desmarque para ViTTrack)", { prefs.tracker == 1 }, { prefs.tracker = if (it) 1 else 0 })
+        check(root, "Compensar mudanças de luz no NanoTrack", { prefs.adaptLight }, { prefs.adaptLight = it })
+        root.addView(btn("Testar só a câmera · sem motores") { startFlow(true) }.apply {
+            backgroundTintList = android.content.res.ColorStateList.valueOf(0xff006b59.toInt())
+            setTextColor(android.graphics.Color.WHITE)
+        })
+        val bt = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bt.addView(btn("Conectar M7") { if (!CaptureService.active) connectFlow() else toast("Encerre a captura primeiro") }, lpw())
+        bt.addView(btn("Desconectar") {
+            releaseButton()
+            stopService(Intent(this, CaptureService::class.java))
+            GimbalHub.stopNow(); GimbalHub.ble.close(); tv.text = "Desconectado"
+        }, lpw())
+        root.addView(bt)
+        root.addView(btn("Rastrear com o M7") { startFlow(false) })
+        root.addView(label("Permita a captura da tela inteira. Na câmera, toque em Alvo e marque a região ao vivo."))
+        val settings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val toggle = btn("Mostrar calibração dos eixos") { }
+        toggle.setOnClickListener {
+            val open = settings.visibility != View.VISIBLE
+            settings.visibility = if (open) View.VISIBLE else View.GONE
+            toggle.text = if (open) "Ocultar calibração dos eixos" else "Mostrar calibração dos eixos"
+        }
+        root.addView(toggle)
+        root.addView(settings)
+        settings.addView(label("Teste de direção (segure o botão)"))
         val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val r2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         r1.addView(View(this), lpw())
@@ -124,18 +175,18 @@ class MainActivity : Activity() {
         r2.addView(hold("◀", -1, 0), lpw())
         r2.addView(hold("▼", 0, -1), lpw())
         r2.addView(hold("▶", 1, 0), lpw())
-        root.addView(r1)
-        root.addView(r2)
-        root.addView(TextView(this).apply {
+        settings.addView(r1)
+        settings.addView(r2)
+        settings.addView(TextView(this).apply {
             text = "A seta deve mover a câmera nessa direção. Se não mover, marque abaixo."
             textSize = 12f
         })
-        check(root, "Inverter pan (esquerda/direita)", { prefs.invPan }, { prefs.invPan = it })
-        check(root, "Inverter tilt (cima/baixo)", { prefs.invTilt }, { prefs.invTilt = it })
-        check(root, "Trocar eixos (pan ↔ tilt)", { prefs.swap }, { prefs.swap = it })
-        check(root, "Comando alternativo 0x6E (se 0x64 não mexer)", { prefs.cmd == 1 }, { prefs.cmd = if (it) 1 else 0 })
+        check(settings, "Inverter pan (esquerda/direita)", { prefs.invPan }, { prefs.invPan = it })
+        check(settings, "Inverter tilt (cima/baixo)", { prefs.invTilt }, { prefs.invTilt = it })
+        check(settings, "Trocar eixos (pan ↔ tilt)", { prefs.swap }, { prefs.swap = it })
+        check(settings, "Comando alternativo 0x6E (se 0x64 não mexer)", { prefs.cmd == 1 }, { prefs.cmd = if (it) 1 else 0 })
 
-        root.addView(label("3) Ajustes de rastreio e movimento"))
+        root.addView(label("Ajustes de rastreio e movimento"))
         val pr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         pr.addView(btn("Suave") { prefs.preset(0); recreate() }, lpw())
         pr.addView(btn("Equilibrado") { prefs.preset(1); recreate() }, lpw())
@@ -147,16 +198,6 @@ class MainActivity : Activity() {
         slider(root, "Zona morta central", 0, 100, "‰", { prefs.deadzone }, { prefs.deadzone = it })
         slider(root, "Antecipação (atraso da captura)", 0, 300, " ms", { prefs.lead }, { prefs.lead = it })
         slider(root, "Rigor anti-fantasma", 0, 100, "", { prefs.rigor }, { prefs.rigor = it })
-        check(root, "Rastreador leve (NanoTrack) em vez do ViTTrack", { prefs.tracker == 1 }, { prefs.tracker = if (it) 1 else 0 })
-
-        root.addView(label("4) Iniciar"))
-        root.addView(btn("INICIAR RASTREIO (captura de tela)") { startFlow() }.apply { textSize = 16f })
-        root.addView(TextView(this).apply {
-            text = "Autorize a captura da tela inteira. Na câmera, toque em ◎ Alvo no painel flutuante, " +
-                "toque ou desenhe o retângulo sobre o alvo ao vivo e grave pelo botão da câmera."
-            textSize = 12f
-            setPadding(0, dp(8), 0, 0)
-        })
         setContentView(ScrollView(this).apply { addView(root) })
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -196,8 +237,10 @@ class MainActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun startFlow() {
-        if (!GimbalHub.ble.ready) { toast("Conecte o gimbal primeiro"); return }
+    private fun startFlow(onlyCamera: Boolean) {
+        if (CaptureService.active) { toast("Use Sair no painel antes de trocar de modo"); return }
+        visualOnly = onlyCamera
+        if (!onlyCamera && !GimbalHub.ble.ready) { toast("Conecte o gimbal primeiro"); return }
         if (!android.provider.Settings.canDrawOverlays(this)) {
             toast("Ative “Exibir sobre outros apps” para o GimbalTrack")
             startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -212,7 +255,7 @@ class MainActivity : Activity() {
         super.onActivityResult(req, res, data)
         if (req == reqCap) {
             if (res == RESULT_OK && data != null) {
-                val i = Intent(this, CaptureService::class.java).putExtra("code", res).putExtra("data", data)
+                val i = Intent(this, CaptureService::class.java).putExtra("code", res).putExtra("data", data).putExtra("visualOnly", visualOnly)
                 startForegroundService(i)
                 val cam = packageManager.getLaunchIntentForPackage("com.android.camera")
                 if (cam != null) startActivity(cam) else moveTaskToBack(true)

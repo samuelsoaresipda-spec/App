@@ -39,7 +39,7 @@ class Prefs(ctx: Context) {
 
     /** 0 = ViTTrack (preciso), 1 = NanoTrack (leve). */
     var tracker: Int
-        get() = geti("tracker", 0)
+        get() = geti("tracker", 1)
         set(v) = puti("tracker", v)
 
     /** 0 = comando 0x64 (TrackProtocol), 1 = comando 0x6E (joystick). */
@@ -58,6 +58,10 @@ class Prefs(ctx: Context) {
     var swap: Boolean
         get() = geti("swap", 0) == 1
         set(v) = puti("swap", if (v) 1 else 0)
+
+    var adaptLight: Boolean
+        get() = geti("adaptLight", 1) == 1
+        set(v) = puti("adaptLight", if (v) 1 else 0)
 
     fun preset(n: Int) {
         when (n) {

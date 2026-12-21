@@ -19,7 +19,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="GimbalTrack"
+        android:label="GimbalTrack Lab"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
         <activity android:name=".MainActivity" android:exported="true">

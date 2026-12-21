@@ -27,7 +27,7 @@ data class TrackBox(val left: Float, val top: Float, val right: Float, val botto
 /** Estimativa do alvo; posições normalizadas 0..1, velocidades em quadro/segundo. */
 data class Obs(
     val state: TState, val cx: Float, val cy: Float, val vx: Float, val vy: Float,
-    val score: Float, val tNs: Long, val msg: String, val box: TrackBox? = null
+    val score: Float, val tNs: Long, val msg: String, val box: TrackBox? = null, val receivedNs: Long = tNs
 )
 
 /**
@@ -113,20 +113,56 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
     private fun trkUpdate(img: Mat, r: Rect): Boolean = if (usingNano) nano!!.update(img, r) else vit!!.update(img, r)
     private fun trkScore(): Float = if (usingNano) nano!!.getTrackingScore() else vit!!.getTrackingScore()
 
-    private fun hist(bgr: Mat, r: Rect): Mat? {
+    private var referenceLight = 0.0
+    private var adaptLight = false
+
+    private fun inner(bgr: Mat, r: Rect): Mat? {
         val mx = (r.width * 0.2).toInt()
         val my = (r.height * 0.2).toInt()
         val c = clampRect(Rect(r.x + mx, r.y + my, r.width - 2 * mx, r.height - 2 * my), bgr.cols(), bgr.rows())
         if (c.width < 4 || c.height < 4) return null
-        val roi = Mat(bgr, c)
+        return Mat(bgr, c)
+    }
+
+    private fun light(roi: Mat): Double {
+        val channels = Core.mean(roi).`val`
+        return (channels[0] + channels[1] + channels[2]) / 3.0
+    }
+
+    private fun histogram(roi: Mat): Mat {
         val h = Mat()
-        Imgproc.calcHist(
-            listOf(roi), MatOfInt(0, 1, 2), Mat(), h, MatOfInt(8, 8, 8),
-            MatOfFloat(0f, 256f, 0f, 256f, 0f, 256f)
-        )
-        Core.normalize(h, h, 1.0, 0.0, Core.NORM_L1)
-        roi.release()
-        return h
+        val channels = MatOfInt(0, 1, 2)
+        val bins = MatOfInt(8, 8, 8)
+        val bounds = MatOfFloat(0f, 256f, 0f, 256f, 0f, 256f)
+        val mask = Mat()
+        try {
+            Imgproc.calcHist(listOf(roi), channels, mask, h, bins, bounds)
+            Core.normalize(h, h, 1.0, 0.0, Core.NORM_L1)
+            return h
+        } finally {
+            channels.release(); bins.release(); bounds.release(); mask.release()
+        }
+    }
+
+    private fun hist(bgr: Mat, r: Rect): Mat? {
+        val roi = inner(bgr, r) ?: return null
+        return try { histogram(roi) } finally { roi.release() }
+    }
+
+    // Only retry a rejected color match during continuous tracking. No reference
+    // updates from this fallback, and never relax the global search criteria.
+    private fun brightnessMatch(bgr: Mat, r: Rect, limit: Double): Boolean {
+        val roi = inner(bgr, r) ?: return false
+        val adjusted = Mat()
+        try {
+            val gain = referenceLight / max(1.0, light(roi))
+            if (gain <= 0.50 || gain >= 2.30 || abs(gain - 1.0) <= 0.10) return false
+            Core.convertScaleAbs(roi, adjusted, gain, 0.0)
+            val h = histogram(adjusted)
+            return try { cmp(h, refHist) <= limit * 0.92 } finally { h.release() }
+        } finally {
+            adjusted.release(); roi.release()
+        }
     }
 
     private fun cmp(a: Mat?, b: Mat?): Double =
@@ -150,6 +186,7 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
     fun reset() {
         state = TState.IDLE
         lastBox = null
+        msg = ""
         refHist?.release(); refHist = null
         recentHist?.release(); recentHist = null
         refTmpl?.release(); refTmpl = null
@@ -168,6 +205,9 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
             msg = "Erro no rastreador: ${e.message}"
             return false
         }
+        adaptLight = usingNano && prefs.adaptLight
+        val ref = inner(bgr, c) ?: return false
+        referenceLight = try { light(ref) } finally { ref.release() }
         refBox = cp(c)
         rememberBox(c, bgr.cols(), bgr.rows())
         refHist = hist(bgr, c)
@@ -242,7 +282,10 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
         val hh = hist(bgr, nb) ?: return false
         lastDist = appearance(hh)
         hh.release()
-        return lastDist <= histMax
+        if (lastDist <= histMax) return true
+        if (!adaptLight || score < 0.75f) return false
+        val residual = hypot((ncx - cx - vx * dt) * w, (ncy - cy - vy * dt) * h)
+        return residual <= 0.32f * min(nb.width, nb.height) && brightnessMatch(bgr, nb, histMax)
     }
 
     private fun accept(nb: Rect, bgr: Mat, w: Int, h: Int, dt: Float) {
