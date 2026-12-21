@@ -102,7 +102,7 @@ class CaptureService : Service() {
         nm.createNotificationChannel(NotificationChannel("gt", "GimbalTrack", NotificationManager.IMPORTANCE_LOW))
         val n: Notification = Notification.Builder(this, "gt")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("GimbalTrack Lab ativo")
+            .setContentTitle("GimbalTrack Motion ativo")
             .setContentText("Rastreando por captura de tela")
             .build()
         if (Build.VERSION.SDK_INT >= 29) {

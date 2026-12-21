@@ -169,7 +169,7 @@ class MainActivity : Activity() {
             })
             return v
         }
-        fun gap() = View(this).apply { minimumWidth = dp(6); minimumHeight = dp(9) }
+        fun gap() = View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(6), dp(9)) }
         fun fold(parent: LinearLayout, title: String): LinearLayout {
             val details = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
