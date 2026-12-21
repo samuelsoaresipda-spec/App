@@ -276,6 +276,7 @@ class CaptureService : Service() {
                     } else controller.step(current, now, dt)
                     if (!selecting) GimbalHub.sendLogical(c[0], c[1])
                 }
+                Unit
             }
             ctl.postDelayed(this, 40)
         }

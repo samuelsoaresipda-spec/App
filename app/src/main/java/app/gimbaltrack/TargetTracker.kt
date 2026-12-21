@@ -113,6 +113,40 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
     private fun trkUpdate(img: Mat, r: Rect): Boolean = if (usingNano) nano!!.update(img, r) else vit!!.update(img, r)
     private fun trkScore(): Float = if (usingNano) nano!!.getTrackingScore() else vit!!.getTrackingScore()
 
+    private var patternRef: Mat? = null
+
+    private fun pattern(roi: Mat): Mat? {
+        val gray = Mat()
+        val small = Mat()
+        val mean = org.opencv.core.MatOfDouble()
+        val deviation = org.opencv.core.MatOfDouble()
+        try {
+            Imgproc.cvtColor(roi, gray, Imgproc.COLOR_BGR2GRAY)
+            Imgproc.resize(gray, small, Size(24.0, 24.0), 0.0, 0.0, Imgproc.INTER_AREA)
+            Core.meanStdDev(small, mean, deviation)
+            if (deviation.toArray()[0] < 8.0) {
+                small.release()
+                return null
+            }
+            return small
+        } finally {
+            gray.release(); mean.release(); deviation.release()
+        }
+    }
+
+    private fun sameTexture(roi: Mat): Boolean {
+        val ref = patternRef ?: return false
+        val current = pattern(roi) ?: return false
+        val result = Mat()
+        return try {
+            Imgproc.matchTemplate(current, ref, result, Imgproc.TM_CCOEFF_NORMED)
+            result.get(0, 0)[0] >= 0.45
+        } finally {
+            current.release()
+            result.release()
+        }
+    }
+
     private var referenceLight = 0.0
     private var adaptLight = false
 
@@ -157,6 +191,7 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
         try {
             val gain = referenceLight / max(1.0, light(roi))
             if (gain <= 0.50 || gain >= 2.30 || abs(gain - 1.0) <= 0.10) return false
+            if (!sameTexture(roi)) return false
             Core.convertScaleAbs(roi, adjusted, gain, 0.0)
             val h = histogram(adjusted)
             return try { cmp(h, refHist) <= limit * 0.92 } finally { h.release() }
@@ -187,6 +222,7 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
         state = TState.IDLE
         lastBox = null
         msg = ""
+        patternRef?.release(); patternRef = null
         refHist?.release(); refHist = null
         recentHist?.release(); recentHist = null
         refTmpl?.release(); refTmpl = null
@@ -207,7 +243,10 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
         }
         adaptLight = usingNano && prefs.adaptLight
         val ref = inner(bgr, c) ?: return false
-        referenceLight = try { light(ref) } finally { ref.release() }
+        referenceLight = try {
+            if (adaptLight) patternRef = pattern(ref)
+            light(ref)
+        } finally { ref.release() }
         refBox = cp(c)
         rememberBox(c, bgr.cols(), bgr.rows())
         refHist = hist(bgr, c)
