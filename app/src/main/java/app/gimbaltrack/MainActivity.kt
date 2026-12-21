@@ -31,6 +31,13 @@ class MainActivity : Activity() {
     private val reqNotif = 1003
     private val testSpeed = 120
     private var visualOnly = true
+    private var refreshConnection: (() -> Unit)? = null
+    private var connectionListener: ((String) -> Unit)? = null
+    override fun onDestroy() {
+        if (GimbalHub.ble.onState === connectionListener) GimbalHub.ble.onState = null
+        super.onDestroy()
+    }
+
     private var held: Runnable? = null
 
     private fun releaseButton() {
@@ -54,20 +61,25 @@ class MainActivity : Activity() {
 
     private fun btn(t: String, f: () -> Unit) = Button(this).apply {
         text = t
-        isAllCaps = false
-        minWidth = 0
+        LabStyle.button(this)
         setOnClickListener { f() }
     }
 
     private fun label(t: String) = TextView(this).apply {
         text = t
+        setTextColor(LabStyle.muted)
         textSize = 15f
         setPadding(0, dp(14), 0, dp(2))
     }
 
     private fun slider(root: LinearLayout, title: String, min: Int, max: Int, unit: String, get: () -> Int, set: (Int) -> Unit) {
         val l = label("$title: ${get()}$unit")
-        val sb = SeekBar(this)
+        val sb = SeekBar(this).apply {
+            thumbTintList = android.content.res.ColorStateList.valueOf(LabStyle.mint)
+            progressTintList = android.content.res.ColorStateList.valueOf(LabStyle.mint)
+            minimumHeight = dp(46)
+            contentDescription = title
+        }
         sb.max = max - min
         sb.progress = get() - min
         sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -86,12 +98,14 @@ class MainActivity : Activity() {
         root.addView(CheckBox(this).apply {
             text = t
             isChecked = get()
+            minHeight = dp(48)
+            buttonTintList = android.content.res.ColorStateList.valueOf(LabStyle.mint)
             setOnCheckedChangeListener { _, c -> set(c) }
         })
     }
 
     private fun hold(label: String, pan: Int, tilt: Int): Button {
-        val b = Button(this).apply { text = label; textSize = 20f }
+        val b = Button(this).apply { LabStyle.button(this); text = label; textSize = 20f }
         val r = object : Runnable {
             override fun run() {
                 if (held !== this || !GimbalHub.ble.ready || CaptureService.active) {
@@ -129,43 +143,134 @@ class MainActivity : Activity() {
         prefs = GimbalHub.prefs
         Protocol.selfTest().let { if (!it) toast("Aviso: autoteste do protocolo falhou") }
 
+        window.statusBarColor = LabStyle.ink
+        window.navigationBarColor = LabStyle.ink
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(28), dp(16), dp(28))
+            setPadding(dp(18), dp(20), dp(18), dp(32))
         }
-        root.addView(TextView(this).apply { text = "GimbalTrack Lab"; textSize = 26f })
-        tv = TextView(this).apply {
-            text = if (GimbalHub.ble.ready) "Gimbal pronto: ${GimbalHub.ble.deviceName}" else "Desconectado"
-            setPadding(0, dp(8), 0, dp(8))
+        fun row() = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
         }
-        root.addView(tv)
-        GimbalHub.ble.onState = { m -> runOnUiThread { tv.text = m } }
-
-        check(root, "Usar NanoTrack (desmarque para ViTTrack)", { prefs.tracker == 1 }, { prefs.tracker = if (it) 1 else 0 })
-        check(root, "Compensar mudanças de luz no NanoTrack", { prefs.adaptLight }, { prefs.adaptLight = it })
-        root.addView(btn("Testar só a câmera · sem motores") { startFlow(true) }.apply {
-            backgroundTintList = android.content.res.ColorStateList.valueOf(0xff006b59.toInt())
-            setTextColor(android.graphics.Color.WHITE)
-        })
-        val bt = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bt.addView(btn("Conectar M7") { if (!CaptureService.active) connectFlow() else toast("Encerre a captura primeiro") }, lpw())
-        bt.addView(btn("Desconectar") {
-            releaseButton()
-            stopService(Intent(this, CaptureService::class.java))
-            GimbalHub.stopNow(); GimbalHub.ble.close(); tv.text = "Desconectado"
+        fun card(name: String): LinearLayout {
+            val v = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = LabStyle.surface(this, LabStyle.panel, 20, true)
+                setPadding(dp(16), dp(14), dp(16), dp(16))
+            }
+            root.addView(v, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+            v.addView(TextView(this).apply {
+                text = name
+                textSize = 18f
+                setTextColor(LabStyle.white)
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setPadding(0, 0, 0, dp(10))
+            })
+            return v
+        }
+        fun gap() = View(this).apply { minimumWidth = dp(6); minimumHeight = dp(9) }
+        fun fold(parent: LinearLayout, title: String): LinearLayout {
+            val details = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
+            val toggle = btn("+   $title") { }
+            toggle.setOnClickListener {
+                val open = details.visibility != View.VISIBLE
+                details.visibility = if (open) View.VISIBLE else View.GONE
+                toggle.text = if (open) "−   $title" else "+   $title"
+            }
+            parent.addView(gap())
+            parent.addView(toggle)
+            parent.addView(details)
+            return details
+        }
+        val head = row()
+        head.addView(android.widget.ImageView(this).apply {
+            setImageResource(R.drawable.lab_icon)
+            background = LabStyle.surface(this, LabStyle.panel, 13)
+            clipToOutline = true
+        }, LinearLayout.LayoutParams(dp(46), dp(46)))
+        head.addView(TextView(this).apply {
+            text = "GimbalTrack Lab"
+            textSize = 21f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setPadding(dp(10), 0, 0, 0)
+            setTextColor(LabStyle.white)
         }, lpw())
-        root.addView(bt)
-        root.addView(btn("Rastrear com o M7") { startFlow(false) })
-        root.addView(label("Permita a captura da tela inteira. Na câmera, toque em Alvo e marque a região ao vivo."))
-        val settings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        val toggle = btn("Mostrar calibração dos eixos") { }
-        toggle.setOnClickListener {
-            val open = settings.visibility != View.VISIBLE
-            settings.visibility = if (open) View.VISIBLE else View.GONE
-            toggle.text = if (open) "Ocultar calibração dos eixos" else "Mostrar calibração dos eixos"
+        head.addView(TextView(this).apply {
+            text = "1.0.2"
+            textSize = 13f
+            setTextColor(LabStyle.muted)
+        })
+        root.addView(head)
+
+        val tracking = card("Rastreamento")
+        val models = row()
+        val nano = btn("NanoTrack") { }
+        val vit = btn("ViTTrack") { }
+        models.addView(nano, lpw()); models.addView(gap()); models.addView(vit, lpw())
+        tracking.addView(models)
+        val light = CheckBox(this).apply {
+            text = "Compensar mudanças de luz"
+            isChecked = prefs.adaptLight
+            minHeight = dp(48)
+            buttonTintList = android.content.res.ColorStateList.valueOf(LabStyle.mint)
+            setTextColor(LabStyle.white)
+            setOnCheckedChangeListener { _, checked -> prefs.adaptLight = checked }
         }
-        root.addView(toggle)
-        root.addView(settings)
+        tracking.addView(light)
+        fun renderModel() {
+            val useNano = prefs.tracker == 1
+            LabStyle.button(nano, useNano); LabStyle.button(vit, !useNano)
+            nano.isSelected = useNano; vit.isSelected = !useNano
+            light.visibility = if (useNano) View.VISIBLE else View.GONE
+        }
+        nano.setOnClickListener { prefs.tracker = 1; renderModel() }
+        vit.setOnClickListener { prefs.tracker = 0; renderModel() }
+        renderModel()
+        tracking.addView(gap())
+        tracking.addView(btn("Testar só a câmera") { startFlow(true) })
+        tracking.addView(label("Sem motores. Selecione a tela inteira e toque em Alvo na câmera.").apply { textSize = 13f })
+
+        val device = card("Hohem M7")
+        tv = TextView(this).apply {
+            text = if (GimbalHub.ble.ready) "Pronto · ${GimbalHub.ble.deviceName}" else "Desconectado"
+            textSize = 14f
+            setTextColor(if (GimbalHub.ble.ready) LabStyle.mint else LabStyle.muted)
+            setPadding(0, 0, 0, dp(12))
+        }
+        device.addView(tv)
+        val connect = btn("Conectar") {
+            if (CaptureService.active) {
+                toast("Encerre a captura pelo painel primeiro")
+            } else if (GimbalHub.ble.ready) {
+                releaseButton()
+                GimbalHub.stopNow()
+                GimbalHub.ble.close()
+                tv.text = "Desconectado"
+                refreshConnection?.invoke()
+            } else connectFlow()
+        }
+        val follow = btn("Rastrear com o M7") { startFlow(false) }
+        LabStyle.button(follow, true)
+        device.addView(connect); device.addView(gap()); device.addView(follow)
+        refreshConnection = {
+            val ready = GimbalHub.ble.ready
+            connect.text = if (ready) "Desconectar" else "Conectar"
+            tv.setTextColor(if (ready) LabStyle.mint else LabStyle.muted)
+            follow.isEnabled = ready
+            follow.alpha = if (ready) 1f else 0.48f
+        }
+        refreshConnection?.invoke()
+        connectionListener = { message ->
+            runOnUiThread {
+                if (!isDestroyed) { tv.text = message; refreshConnection?.invoke() }
+            }
+        }
+        GimbalHub.ble.onState = connectionListener
+        val settings = fold(device, "Calibrar eixos")
         settings.addView(label("Teste de direção (segure o botão)"))
         val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val r2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -186,19 +291,36 @@ class MainActivity : Activity() {
         check(settings, "Trocar eixos (pan ↔ tilt)", { prefs.swap }, { prefs.swap = it })
         check(settings, "Comando alternativo 0x6E (se 0x64 não mexer)", { prefs.cmd == 1 }, { prefs.cmd = if (it) 1 else 0 })
 
-        root.addView(label("Ajustes de rastreio e movimento"))
-        val pr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        pr.addView(btn("Suave") { prefs.preset(0); recreate() }, lpw())
-        pr.addView(btn("Equilibrado") { prefs.preset(1); recreate() }, lpw())
-        pr.addView(btn("Ágil") { prefs.preset(2); recreate() }, lpw())
-        root.addView(pr)
-        slider(root, "Velocidade máxima", 5, 100, "%", { prefs.maxSpeed }, { prefs.maxSpeed = it })
-        slider(root, "Suavidade (rampa)", 0, 100, "", { prefs.smooth }, { prefs.smooth = it })
-        slider(root, "Sensibilidade", 20, 200, "%", { prefs.sens }, { prefs.sens = it })
-        slider(root, "Zona morta central", 0, 100, "‰", { prefs.deadzone }, { prefs.deadzone = it })
-        slider(root, "Antecipação (atraso da captura)", 0, 300, " ms", { prefs.lead }, { prefs.lead = it })
-        slider(root, "Rigor anti-fantasma", 0, 100, "", { prefs.rigor }, { prefs.rigor = it })
-        setContentView(ScrollView(this).apply { addView(root) })
+        val motion = card("Movimento")
+        val pr = row()
+        val options = listOf("Suave", "Equilibrado", "Ágil")
+        val values = listOf(listOf(25,75,70,40),listOf(35,50,90,45),listOf(55,30,120,50))
+        val presetButtons = options.mapIndexed { index, title ->
+            if (index > 0) pr.addView(gap())
+            btn(title) { prefs.preset(index); recreate() }.also { pr.addView(it, lpw()) }
+        }
+        fun renderPreset() {
+            val current = listOf(prefs.maxSpeed,prefs.smooth,prefs.sens,prefs.rigor)
+            presetButtons.forEachIndexed { index, button ->
+                button.isSelected = current == values[index]
+                LabStyle.button(button, button.isSelected)
+                button.textSize = 12f
+            }
+        }
+        renderPreset()
+        motion.addView(pr)
+        slider(motion, "Velocidade máxima", 5, 100, "%", { prefs.maxSpeed }, { prefs.maxSpeed = it; renderPreset() })
+        slider(motion, "Suavidade", 0, 100, "", { prefs.smooth }, { prefs.smooth = it; renderPreset() })
+        val advanced = fold(motion, "Ajustes avançados")
+        slider(advanced, "Sensibilidade", 20, 200, "%", { prefs.sens }, { prefs.sens = it; renderPreset() })
+        slider(advanced, "Zona morta central", 0, 100, "‰", { prefs.deadzone }, { prefs.deadzone = it })
+        slider(advanced, "Antecipação", 0, 300, " ms", { prefs.lead }, { prefs.lead = it })
+        slider(advanced, "Rigor de identidade", 0, 100, "", { prefs.rigor }, { prefs.rigor = it; renderPreset() })
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(LabStyle.ink)
+            isFillViewport = true
+            addView(root)
+        })
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

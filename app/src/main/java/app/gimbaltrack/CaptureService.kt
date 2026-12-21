@@ -140,6 +140,11 @@ class CaptureService : Service() {
         super.onConfigurationChanged(c)
         if (!started) return
         cancelSelection()
+        panel?.let { view ->
+            val lp = view.layoutParams as WindowManager.LayoutParams
+            lp.x = dp(6); lp.y = dp(60)
+            wm.updateViewLayout(view, lp)
+        }
         hasFrame = false
         setupCapture()
     }
@@ -286,8 +291,11 @@ class CaptureService : Service() {
 
     private fun mini(t: String, f: () -> Unit) = Button(this).apply {
         text = t
-        textSize = 11f
-        isAllCaps = false
+        LabStyle.button(this, t.contains("Alvo"))
+        if (t.contains("Parar")) setTextColor(LabStyle.red)
+        textSize = 12f
+        minHeight = dp(42)
+        minimumHeight = dp(42)
         minWidth = 0
         minimumWidth = 0
         setPadding(dp(8), 0, dp(8), 0)
@@ -297,15 +305,18 @@ class CaptureService : Service() {
     private fun showPanel() {
         val ll = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xAA000000.toInt())
+            background = LabStyle.surface(this, 0xe8101b22.toInt(), 16, true)
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
         val st = TextView(this).apply { text = if (visualOnly) "Só câmera · toque em Alvo" else "M7 · toque em Alvo"; setTextColor(Color.LTGRAY); textSize = 13f }
+        st.setPadding(dp(4), dp(3), dp(4), dp(8))
         statusTv = st
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(mini("◎ Alvo") { onSelect() })
+        row.addView(View(this), dp(5), dp(1))
         row.addView(mini("■ Parar") { onStopTrack() })
-        row.addView(mini("✕ Sair") { stopSelf() })
+        row.addView(View(this), dp(5), dp(1))
+        row.addView(mini("✕ Sair") { selecting = true; stopMotion(); stopSelf() })
         ll.addView(st)
         ll.addView(row)
         val lp = WindowManager.LayoutParams(
@@ -320,8 +331,9 @@ class CaptureService : Service() {
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> { dx = e.rawX - lp.x; dy = e.rawY - lp.y }
                 MotionEvent.ACTION_MOVE -> {
-                    lp.x = (e.rawX - dx).toInt()
-                    lp.y = (e.rawY - dy).toInt()
+                    val dm = resources.displayMetrics
+                    lp.x = (e.rawX - dx).toInt().coerceIn(0, (dm.widthPixels - ll.width).coerceAtLeast(0))
+                    lp.y = (e.rawY - dy).toInt().coerceIn(0, (dm.heightPixels - ll.height - dp(36)).coerceAtLeast(0))
                     wm.updateViewLayout(ll, lp)
                 }
             }
@@ -342,7 +354,7 @@ class CaptureService : Service() {
             return
         }
         when (o.state) {
-            TState.TRACKING -> { tv.text = "● SEGUINDO ${(o.score * 100).toInt().coerceIn(0, 99)}%"; tv.setTextColor(Color.GREEN) }
+            TState.TRACKING -> { tv.text = "● SEGUINDO ${(o.score * 100).toInt().coerceIn(0, 99)}%"; tv.setTextColor(LabStyle.mint) }
             TState.COASTING -> { tv.text = "● SEGURANDO…"; tv.setTextColor(Color.YELLOW) }
             TState.SEARCHING -> { tv.text = "● PROCURANDO"; tv.setTextColor(0xFFFFA500.toInt()) }
             TState.IDLE -> { tv.text = "○ ${if (o.msg.isEmpty()) "PARADO — toque em Alvo" else o.msg}"; tv.setTextColor(Color.LTGRAY) }
