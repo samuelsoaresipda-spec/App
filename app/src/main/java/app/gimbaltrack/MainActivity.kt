@@ -104,7 +104,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(28), dp(16), dp(28))
         }
-        root.addView(TextView(this).apply { text = "GimbalTrack 1.1"; textSize = 26f })
+        root.addView(TextView(this).apply { text = "GimbalTrack 1.2"; textSize = 26f })
         tv = TextView(this).apply {
             text = if (GimbalHub.ble.ready) "Gimbal pronto: ${GimbalHub.ble.deviceName}" else "Desconectado"
             setPadding(0, dp(8), 0, dp(8))
@@ -211,7 +211,7 @@ class MainActivity : Activity() {
     private fun startFlow() {
         if (!GimbalHub.ble.ready) { toast("Conecte o gimbal primeiro"); return }
         if (!android.provider.Settings.canDrawOverlays(this)) {
-            toast("Ative “Exibir sobre outros apps” para o GimbalTrack 1.1")
+            toast("Ative “Exibir sobre outros apps” para o GimbalTrack 1.2")
             startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }

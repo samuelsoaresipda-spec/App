@@ -9,22 +9,22 @@ class Prefs(ctx: Context) {
 
     /** Velocidade máxima do gimbal, % do limite (510). */
     var maxSpeed: Int
-        get() = geti("maxSpeed", 35)
+        get() = geti("maxSpeed", 30)
         set(v) = puti("maxSpeed", v)
 
     /** Suavidade 0..100 (mais alto = acelera e freia mais devagar). */
     var smooth: Int
-        get() = geti("smooth", 50)
+        get() = geti("smooth", 55)
         set(v) = puti("smooth", v)
 
     /** Sensibilidade (ganho) em %. */
     var sens: Int
-        get() = geti("sens", 90)
+        get() = geti("sens", 80)
         set(v) = puti("sens", v)
 
     /** Zona morta no centro, em milésimos da meia-largura. */
     var deadzone: Int
-        get() = geti("deadzone", 35)
+        get() = geti("deadzone", 50)
         set(v) = puti("deadzone", v)
 
     /** Antecipação (compensa atraso da captura), em ms. */
@@ -91,9 +91,9 @@ class Prefs(ctx: Context) {
 
     fun preset(n: Int) {
         when (n) {
-            0 -> { maxSpeed = 25; smooth = 75; sens = 70; rigor = 40 }
-            1 -> { maxSpeed = 35; smooth = 50; sens = 90; rigor = 45 }
-            else -> { maxSpeed = 55; smooth = 30; sens = 120; rigor = 50 }
+            0 -> { maxSpeed = 20; smooth = 80; sens = 65; rigor = 40 }
+            1 -> { maxSpeed = 30; smooth = 55; sens = 80; rigor = 45 }
+            else -> { maxSpeed = 50; smooth = 35; sens = 110; rigor = 50 }
         }
     }
 }

@@ -83,14 +83,15 @@ class CaptureService : Service() {
         tracker = TargetTracker(this, prefs)
         controller = Controller(prefs)
         cal = Calibrator()
+        controller.onEvent = { m -> main.post { toast(m) } }
     }
 
     private fun startFg() {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(NotificationChannel("gt", "GimbalTrack 1.1", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel("gt", "GimbalTrack 1.2", NotificationManager.IMPORTANCE_LOW))
         val n: Notification = Notification.Builder(this, "gt")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("GimbalTrack 1.1 ativo")
+            .setContentTitle("GimbalTrack 1.2 ativo")
             .setContentText("Rastreando por captura de tela")
             .build()
         if (Build.VERSION.SDK_INT >= 29) {
@@ -252,6 +253,7 @@ class CaptureService : Service() {
                     val ok = tracker.start(bgr, pr, now)
                     controller.reset()
                     if (!ok) main.post { toast("Não consegui iniciar o rastreio") }
+                    if (ok && prefs.kPan == 0f) main.post { toast("Dica: toque em ⚙ Calibrar antes de rastrear — o movimento fica bem mais preciso") }
                 }
                 val o = tracker.process(bgr, now)
                 obs = o
