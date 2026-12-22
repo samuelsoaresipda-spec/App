@@ -59,6 +59,36 @@ class Prefs(ctx: Context) {
         get() = geti("swap", 0) == 1
         set(v) = puti("swap", if (v) 1 else 0)
 
+    private fun getf(k: String, d: Float) = p.getFloat(k, d)
+    private fun putf(k: String, v: Float) { p.edit().putFloat(k, v).apply() }
+
+    /** Mostrar o retângulo (cantoneiras) sobre o alvo. */
+    var showBox: Boolean
+        get() = geti("showBox", 1) == 1
+        set(v) = puti("showBox", if (v) 1 else 0)
+
+    /** Onde o alvo deve ficar no quadro (%), 50 = centro. */
+    var frameX: Int
+        get() = geti("frameX", 50)
+        set(v) = puti("frameX", v)
+
+    var frameY: Int
+        get() = geti("frameY", 50)
+        set(v) = puti("frameY", v)
+
+    /** Ganho medido na calibração: fração do quadro por segundo, por unidade de comando. 0 = não calibrado. */
+    var kPan: Float
+        get() = getf("kPan", 0f)
+        set(v) = putf("kPan", v)
+
+    var kTilt: Float
+        get() = getf("kTilt", 0f)
+        set(v) = putf("kTilt", v)
+
+    var lastDevice: String
+        get() = p.getString("dev", "") ?: ""
+        set(v) { p.edit().putString("dev", v).apply() }
+
     fun preset(n: Int) {
         when (n) {
             0 -> { maxSpeed = 25; smooth = 75; sens = 70; rigor = 40 }

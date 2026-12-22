@@ -41,6 +41,9 @@ class GimbalBle(private val ctx: Context) {
     private var inFlight = false
     private var lastWriteAt = 0L
     private var pending: ByteArray? = null
+    private var lastDev: BluetoothDevice? = null
+    private var userClosed = true
+    private var retries = 0
 
     var onState: ((String) -> Unit)? = null
     @Volatile var ready = false
@@ -66,14 +69,29 @@ class GimbalBle(private val ctx: Context) {
         }, ms)
     }
 
+    fun connectAddress(addr: String) {
+        val d = try { mgr.adapter.getRemoteDevice(addr) } catch (e: Exception) { null } ?: return
+        connect(d)
+    }
+
+    private fun reconnect() {
+        val d = lastDev ?: return
+        try { gatt?.close() } catch (e: Exception) { }
+        gatt = d.connectGatt(ctx, false, cb, BluetoothDevice.TRANSPORT_LE)
+    }
+
     fun connect(dev: BluetoothDevice) {
         close()
+        userClosed = false
+        retries = 0
+        lastDev = dev
         deviceName = try { dev.name ?: dev.address } catch (e: Exception) { dev.address }
         onState?.invoke("Conectando a $deviceName…")
         gatt = dev.connectGatt(ctx, false, cb, BluetoothDevice.TRANSPORT_LE)
     }
 
     fun close() {
+        userClosed = true
         ready = false
         try { gatt?.disconnect(); gatt?.close() } catch (e: Exception) { }
         gatt = null
@@ -84,6 +102,8 @@ class GimbalBle(private val ctx: Context) {
     private fun markReady() {
         if (ready || wch == null) return
         ready = true
+        retries = 0
+        try { ctx.getSharedPreferences("gt", Context.MODE_PRIVATE).edit().putString("dev", lastDev?.address ?: "").apply() } catch (e: Exception) { }
         onState?.invoke("Gimbal pronto: $deviceName")
     }
 
@@ -99,6 +119,11 @@ class GimbalBle(private val ctx: Context) {
                 onState?.invoke("Desconectado (status $status)")
                 try { g.close() } catch (e: Exception) { }
                 if (gatt === g) gatt = null
+                if (!userClosed && retries < 6) {
+                    retries++
+                    onState?.invoke("Reconectando ($retries/6)…")
+                    main.postDelayed({ if (!userClosed && !ready) reconnect() }, 1500)
+                }
             }
         }
 

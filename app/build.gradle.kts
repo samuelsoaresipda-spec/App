@@ -7,11 +7,11 @@ android {
     namespace = "app.gimbaltrack"
     compileSdk = 34
     defaultConfig {
-        applicationId = "app.gimbaltrack"
+        applicationId = "app.gimbaltrack.v11"
         minSdk = 26
         targetSdk = 34
         versionCode = 2
-        versionName = "1.0.1"
+        versionName = "1.1"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     compileOptions {

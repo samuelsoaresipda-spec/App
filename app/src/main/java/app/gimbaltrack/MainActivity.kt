@@ -104,7 +104,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(28), dp(16), dp(28))
         }
-        root.addView(TextView(this).apply { text = "GimbalTrack"; textSize = 26f })
+        root.addView(TextView(this).apply { text = "GimbalTrack 1.1"; textSize = 26f })
         tv = TextView(this).apply {
             text = if (GimbalHub.ble.ready) "Gimbal pronto: ${GimbalHub.ble.deviceName}" else "Desconectado"
             setPadding(0, dp(8), 0, dp(8))
@@ -147,18 +147,30 @@ class MainActivity : Activity() {
         slider(root, "Zona morta central", 0, 100, "‰", { prefs.deadzone }, { prefs.deadzone = it })
         slider(root, "Antecipação (atraso da captura)", 0, 300, " ms", { prefs.lead }, { prefs.lead = it })
         slider(root, "Rigor anti-fantasma", 0, 100, "", { prefs.rigor }, { prefs.rigor = it })
+        slider(root, "Posição horizontal do alvo (50 = centro; 33/67 = terços)", 20, 80, "%", { prefs.frameX }, { prefs.frameX = it })
+        slider(root, "Posição vertical do alvo (50 = centro)", 20, 80, "%", { prefs.frameY }, { prefs.frameY = it })
+        check(root, "Mostrar retângulo de rastreio sobre o alvo", { prefs.showBox }, { prefs.showBox = it })
         check(root, "Rastreador leve (NanoTrack) em vez do ViTTrack", { prefs.tracker == 1 }, { prefs.tracker = if (it) 1 else 0 })
 
         root.addView(label("4) Iniciar"))
+        root.addView(TextView(this).apply {
+            text = if (prefs.kPan > 0f) "Calibração: feita ✓ (eixos, sentido, ganho e latência medidos)"
+            else "Calibração: ainda não feita. Depois de iniciar, toque em ⚙ Calibrar no painel flutuante."
+            textSize = 12f
+        })
         root.addView(btn("INICIAR RASTREIO (captura de tela)") { startFlow() }.apply { textSize = 16f })
         root.addView(TextView(this).apply {
-            text = "Autorize a captura da tela inteira. Na câmera, toque em ◎ Alvo no painel flutuante, " +
-                "toque ou desenhe o retângulo sobre o alvo ao vivo e grave pelo botão da câmera."
+            text = "Depois de iniciar, o app abre a câmera Leica. Toque em ◎ Alvo no painel flutuante, " +
+                "desenhe um retângulo no alvo (a imagem continua ao vivo) e grave pelo botão da própria câmera."
             textSize = 12f
             setPadding(0, dp(8), 0, 0)
         })
         setContentView(ScrollView(this).apply { addView(root) })
 
+        if (hasBlePerms() && !GimbalHub.ble.ready && prefs.lastDevice.isNotEmpty()) {
+            tv.text = "Reconectando ao último gimbal…"
+            GimbalHub.ble.connectAddress(prefs.lastDevice)
+        }
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), reqNotif)
@@ -199,7 +211,7 @@ class MainActivity : Activity() {
     private fun startFlow() {
         if (!GimbalHub.ble.ready) { toast("Conecte o gimbal primeiro"); return }
         if (!android.provider.Settings.canDrawOverlays(this)) {
-            toast("Ative “Exibir sobre outros apps” para o GimbalTrack")
+            toast("Ative “Exibir sobre outros apps” para o GimbalTrack 1.1")
             startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }

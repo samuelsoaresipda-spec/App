@@ -21,13 +21,10 @@ import kotlin.math.sqrt
 
 enum class TState { IDLE, TRACKING, COASTING, SEARCHING }
 
-/** Caixa observada, normalizada ao tamanho do quadro capturado. */
-data class TrackBox(val left: Float, val top: Float, val right: Float, val bottom: Float)
-
 /** Estimativa do alvo; posições normalizadas 0..1, velocidades em quadro/segundo. */
 data class Obs(
     val state: TState, val cx: Float, val cy: Float, val vx: Float, val vy: Float,
-    val score: Float, val tNs: Long, val msg: String, val box: TrackBox? = null
+    val bw: Float, val bh: Float, val score: Float, val tNs: Long, val msg: String
 )
 
 /**
@@ -58,6 +55,8 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
     private var refTmpl: Mat? = null
     private var recentTmpl: Mat? = null
     private var cx = 0.5f
+    private var bw = 0.1f
+    private var bh = 0.1f
     private var cy = 0.5f
     private var vx = 0f
     private var vy = 0f
@@ -72,7 +71,6 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
     private var score = 0f
     private var lastDist = 0.0
     private var msg = ""
-    private var lastBox: TrackBox? = null
 
     private fun cp(r: Rect) = Rect(r.x, r.y, r.width, r.height)
 
@@ -136,20 +134,10 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
 
     private fun crop(bgr: Mat, r: Rect): Mat = Mat(bgr, clampRect(r, bgr.cols(), bgr.rows())).clone()
 
-    private fun rememberBox(r: Rect, w: Int, h: Int) {
-        val c = clampRect(r, w, h)
-        lastBox = if (c.width > 0 && c.height > 0)
-            TrackBox(c.x.toFloat() / w, c.y.toFloat() / h,
-                (c.x + c.width).toFloat() / w, (c.y + c.height).toFloat() / h)
-        else null
-    }
-
-    fun snapshotNow(): Obs = Obs(state, cx, cy, vx, vy, score, System.nanoTime(), msg,
-        if (state == TState.TRACKING || state == TState.COASTING) lastBox else null)
+    fun snapshotNow(): Obs = Obs(state, cx, cy, vx, vy, bw, bh, score, System.nanoTime(), msg)
 
     fun reset() {
         state = TState.IDLE
-        lastBox = null
         refHist?.release(); refHist = null
         recentHist?.release(); recentHist = null
         refTmpl?.release(); refTmpl = null
@@ -169,13 +157,14 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
             return false
         }
         refBox = cp(c)
-        rememberBox(c, bgr.cols(), bgr.rows())
         refHist = hist(bgr, c)
         recentHist = hist(bgr, c)
         refTmpl = crop(bgr, c)
         recentTmpl = crop(bgr, c)
         cx = (c.x + c.width / 2f) / bgr.cols()
         cy = (c.y + c.height / 2f) / bgr.rows()
+        bw = c.width.toFloat() / bgr.cols()
+        bh = c.height.toFloat() / bgr.rows()
         vx = 0f; vy = 0f; bad = 0; lastT = now
         areaEma = c.width.toFloat() * c.height
         score = 1f
@@ -246,7 +235,6 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
     }
 
     private fun accept(nb: Rect, bgr: Mat, w: Int, h: Int, dt: Float) {
-        rememberBox(nb, w, h)
         val mcx = (nb.x + nb.width / 2f) / w
         val mcy = (nb.y + nb.height / 2f) / h
         val pcx = cx + vx * dt
@@ -257,6 +245,8 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
         cy = pcy + FA * ry
         vx = (vx + (FB / dt) * rx).coerceIn(-2f, 2f)
         vy = (vy + (FB / dt) * ry).coerceIn(-2f, 2f)
+        bw = 0.7f * bw + 0.3f * nb.width / w
+        bh = 0.7f * bh + 0.3f * nb.height / h
         val area = nb.width.toFloat() * nb.height
         areaEma = if (areaEma == 0f) area else 0.9f * areaEma + 0.1f * area
         if (score > 0.6f && lastDist < 0.3 && frameNo % 20 == 0) {
@@ -323,8 +313,9 @@ class TargetTracker(private val ctx: Context, private val prefs: Prefs) {
             candCy = ncy
             if (candHits >= 3) {
                 trkInit(bgr, r)
-                rememberBox(r, w, h)
                 cx = ncx; cy = ncy; vx = 0f; vy = 0f
+                bw = r.width.toFloat() / w
+                bh = r.height.toFloat() / h
                 bad = 0
                 areaEma = r.width.toFloat() * r.height
                 score = c.score.toFloat()
