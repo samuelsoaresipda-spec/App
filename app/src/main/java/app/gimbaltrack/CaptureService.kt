@@ -88,10 +88,10 @@ class CaptureService : Service() {
 
     private fun startFg() {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(NotificationChannel("gt", "GimbalTrack 1.2", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel("gt", "GimbalTrack 1.2 B", NotificationManager.IMPORTANCE_LOW))
         val n: Notification = Notification.Builder(this, "gt")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("GimbalTrack 1.2 ativo")
+            .setContentTitle("GimbalTrack 1.2 B ativo")
             .setContentText("Rastreando por captura de tela")
             .build()
         if (Build.VERSION.SDK_INT >= 29) {

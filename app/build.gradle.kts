@@ -7,7 +7,7 @@ android {
     namespace = "app.gimbaltrack"
     compileSdk = 34
     defaultConfig {
-        applicationId = "app.gimbaltrack.v11"
+        applicationId = "app.gimbaltrack.v12"
         minSdk = 26
         targetSdk = 34
         versionCode = 3
