@@ -1,7 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="br.com.texturefusion" android:versionCode="2" android:versionName="1.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="br.com.texturefusion.editor" android:versionCode="3" android:versionName="1.2">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
-  <application android:label="Texture Fusion AI" android:icon="@drawable/ic_app" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true" android:largeHeap="true" android:supportsRtl="true">
-    <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize">
+  <application android:label="Texture Fusion AI 1.2" android:icon="@drawable/ic_app" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:extractNativeLibs="true" android:largeHeap="true" android:supportsRtl="true">
+    <activity android:name="br.com.texturefusion.MainActivity" android:exported="true" android:configChanges="orientation|screenSize">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
   </application>

@@ -21,7 +21,7 @@ cp build/base.apk build/unsigned.apk
 cp build/deps/ort/jni/arm64-v8a/*.so build/package/lib/arm64-v8a/
 (cd build/package && zip -q -r ../unsigned.apk lib)
 "$TOOLS/zipalign" -f 4 build/unsigned.apk build/aligned.apk
-KEY="${SIGNING_KEY:-$HOME/.android/debug.keystore}"
+KEY="${SIGNING_KEY:-$(cd .. && pwd)/.private/texturefusion.keystore}"
 if [[ ! -f "$KEY" ]];then mkdir -p "$(dirname "$KEY")"; keytool -genkeypair -keystore "$KEY" -storepass android -keypass android -alias androiddebugkey -dname 'CN=Android Debug,O=Android,C=US' -keyalg RSA -keysize 2048 -validity 10000;fi
-"$TOOLS/apksigner" sign --ks "$KEY" --ks-key-alias "${SIGNING_ALIAS:-androiddebugkey}" --ks-pass "pass:${SIGNING_STORE_PASS:-android}" --key-pass "pass:${SIGNING_KEY_PASS:-android}" --out build/Texture-Fusion-AI-1.1.apk build/aligned.apk
-"$TOOLS/apksigner" verify --verbose build/Texture-Fusion-AI-1.1.apk
+"$TOOLS/apksigner" sign --ks "$KEY" --ks-key-alias "${SIGNING_ALIAS:-androiddebugkey}" --ks-pass "pass:${SIGNING_STORE_PASS:-android}" --key-pass "pass:${SIGNING_KEY_PASS:-android}" --out build/Texture-Fusion-AI-1.2.apk build/aligned.apk
+"$TOOLS/apksigner" verify --verbose build/Texture-Fusion-AI-1.2.apk

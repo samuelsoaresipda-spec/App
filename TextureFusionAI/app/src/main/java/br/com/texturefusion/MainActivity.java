@@ -67,6 +67,8 @@ public final class MainActivity extends Activity {
     };
     list.setAdapter(adapter);list.setOnItemClickListener((p,v,i,id)->{if(!busy)open(shown.get(i));});list.setOnTouchListener((v,event)->{int a=event.getActionMasked();v.getParent().requestDisallowInterceptTouchEvent(a!=MotionEvent.ACTION_UP&&a!=MotionEvent.ACTION_CANCEL);return false;});root.addView(list,new LinearLayout.LayoutParams(-1,dp(284)));
     count=label("Nenhum banco carregado",12,MUTED);root.addView(count);
+    Button exportAll=button("EXPORTAR TODOS OS PNGs",()->pickPngFolder());exportAll.setTextColor(ACCENT);root.addView(exportAll,new LinearLayout.LayoutParams(-1,dp(50)));
+
     selected=label("Selecione uma textura",19,FG);selected.setTypeface(null,Typeface.BOLD);root.addView(selected);
     details=label("Você pode editar qualquer textura suportada.",12,MUTED);root.addView(details);
     LinearLayout captions=row();weighted(captions,label("ORIGINAL",12,MUTED),25);weighted(captions,label("EDITADA",12,ACCENT),25);root.addView(captions);
@@ -98,7 +100,7 @@ public final class MainActivity extends Activity {
   void endBusy(){busy=false;if(progress!=null){progress.dismiss();progress=null;}}
   void error(Throwable e){main.post(()->{endBusy();new AlertDialog.Builder(this).setTitle("Não foi possível concluir").setMessage(e.getMessage()==null?e.toString():e.getMessage()).setPositiveButton("OK",null).show();});}
   @Override protected void onActivityResult(int req,int result,Intent intent){super.onActivityResult(req,result,intent);if(result!=RESULT_OK||intent==null||intent.getData()==null||busy)return;Uri u=intent.getData();
-    if(req==5){saveBank(u);return;}if(req==6){savePng(u);return;}
+    if(req==5){saveBank(u);return;}if(req==6){savePng(u);return;}if(req==7){saveAllPng(u);return;}
     if(req==4){setBusy("Carregando imagem…");worker.execute(()->{try{BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;try(InputStream i=getContentResolver().openInputStream(u)){BitmapFactory.decodeStream(i,null,opt);}if(opt.outWidth<1||opt.outHeight<1||opt.outWidth>4096||opt.outHeight>4096)throw new IOException("Imagem inválida ou maior que 4096 × 4096");Bitmap b;try(InputStream i=getContentResolver().openInputStream(u)){b=BitmapFactory.decodeStream(i);}if(b==null)throw new IOException("Imagem inválida");int w=b.getWidth(),h=b.getHeight();int[] px=new int[w*h];b.getPixels(px,0,w,0,0,w,h);b.recycle();main.post(()->{replacement=px;repW=w;repH=h;endBusy();refresh();});}catch(Throwable e){error(e);}});return;}
     if(req<1||req>3)return;String filename=name(u,req==1?"gta3.etc.dat":req==2?"gta3.etc.toc":"gta3.txt");
     setBusy("Importando "+filename+"…");worker.execute(()->{try{
@@ -138,6 +140,54 @@ public final class MainActivity extends Activity {
   void batch(){if(db==null||shown.isEmpty()){toast("Nenhum resultado");return;}if(replacement!=null){toast("Para várias texturas, restaure a imagem importada ou reconstruída");return;}ArrayList<TextureDb.Entry> group=new ArrayList<>();int scale=factor;for(TextureDb.Entry e:shown)if(e.editable()&&e.width*scale<=4096&&e.height*scale<=4096)group.add(e);if(group.isEmpty())return;Enhance.Settings s=settings();new AlertDialog.Builder(this).setTitle("Aplicar ajustes a "+group.size()+" texturas?").setMessage("Resolução: "+scale+"×. Este lote utiliza os filtros e redimensionamento, não o modelo Real-ESRGAN individual. Atenção: HD pode aumentar muito o banco.").setNegativeButton("Cancelar",null).setPositiveButton("Selecionar",(d,w)->{for(TextureDb.Entry e:group)edits.put(e.index,getEdit(s,null,0,0,scale));updateCount();}).show();}
   Uri targetFile(Uri parent,String mime,String filename)throws IOException{Uri u=DocumentsContract.createDocument(getContentResolver(),parent,mime,filename);if(u==null)throw new IOException("Não foi possível criar "+filename);return u;}
   void exportPick(){if(edits.isEmpty()){toast("Salve ao menos um ajuste");return;}boolean hd=false;for(TextureDb.Edit edit:edits.values())if(edit.scale()>1)hd=true;Runnable choose=()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);startActivityForResult(i,5);};if(!hd){choose.run();return;}new AlertDialog.Builder(this).setTitle("Exportar texturas HD?").setMessage(txt==null?"Você não carregou o TXT. DAT e TOC terão as novas dimensões, mas o jogo pode exigir atualização do TXT. Recomendamos importar o TXT antes do teste.":"As dimensões serão alteradas no DAT e também no TXT. Teste com backup: o jogo pode ter limites de resolução.").setNegativeButton("Cancelar",null).setPositiveButton("Exportar",(d,w)->choose.run()).show();}
+  void pickPngFolder(){
+    TextureDb bank=db;if(bank==null){toast("Abra DAT e TOC primeiro");return;}
+    int n=0;for(TextureDb.Entry e:bank.entries)if(e.editable())n++;
+    if(n==0){toast("Não há texturas compatíveis");return;}
+    new AlertDialog.Builder(this).setTitle("Exportar banco inteiro em PNG?")
+      .setMessage(n+" imagens na resolução original, sem IA, filtros ou alterações. "+(txt==null?"Importe o TXT antes para manter os nomes reais; sem ele, serão usados os índices. ":"")+"Escolha uma pasta. O processo pode levar alguns minutos.")
+      .setNegativeButton("Cancelar",null).setPositiveButton("Escolher pasta",(d,w)->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivityForResult(i,7);}).show();
+  }
+  void saveAllPng(Uri tree){
+    final TextureDb bank=db;if(bank==null)return;
+    final ArrayList<TextureDb.Entry> entries=new ArrayList<>(bank.entries);final int total=entries.size();final String prefix="PNGs_"+datName.replaceFirst("(?i)\\.dat$","").replaceAll("[^a-zA-Z0-9_.-]","_");
+    final String folder=prefix+"_"+new java.text.SimpleDateFormat("yyyyMMdd_HHmmss",Locale.ROOT).format(new Date());
+    setBusy("Preparando extração de PNGs…");getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    thumbnails.getQueue().clear();
+    worker.execute(()->{
+      int ok=0,skip=0,fail=0,done=0;String failure="";Uri dir=null;Set<String> used=new HashSet<>();StringBuilder report=new StringBuilder("indice,nome,arquivo,largura,altura,status\r\n");
+      try{
+        Uri parent=DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));dir=targetFile(parent,DocumentsContract.Document.MIME_TYPE_DIR,folder);
+        for(TextureDb.Entry e:entries){
+          if(cancel)break;
+          String filename="",state;
+          if(!e.editable()){skip++;state="FORMATO_NAO_SUPORTADO";}
+          else{
+            filename=PngWriter.filename(e.name,e.index,used);Uri file=null;
+            try{
+              int[] pixels=bank.preview(e);
+              if(cancel)break;
+              file=targetFile(dir,"image/png",filename);
+              try(OutputStream out=getContentResolver().openOutputStream(file)){PngWriter.write(out,pixels,e.width,e.height);}
+              ok++;state="OK";
+            }catch(IOException|RuntimeException ex){
+              if(file!=null)try{DocumentsContract.deleteDocument(getContentResolver(),file);}catch(Exception ignored){}
+              fail++;state="ERRO: "+String.valueOf(ex.getMessage());if(failure.isEmpty())failure=state;
+            }
+          }
+          report.append(e.index).append(',').append(PngWriter.csv(e.name)).append(',').append(PngWriter.csv(filename)).append(',').append(e.width).append(',').append(e.height).append(',').append(PngWriter.csv(state)).append("\r\n");
+          done++;if(done%16==0||done==total){final int d=done,n=ok;main.post(()->{if(progress!=null)progress.setMessage("Exportando PNG: "+d+" / "+total+"\n"+n+" imagens salvas");});}
+          if(fail>=8&&ok==0)break;
+        }
+        try{Uri index=targetFile(dir,"text/csv","_indice.csv");try(OutputStream out=getContentResolver().openOutputStream(index)){if(out==null)throw new IOException("Índice indisponível");out.write(report.toString().getBytes("UTF-8"));}}
+        catch(Exception ex){if(failure.isEmpty())failure="Não foi possível gravar o índice CSV.";}
+        final int exported=ok,skipped=skip,failed=fail,processed=done;final String warning=failure;final boolean cancelled=cancel;
+        main.post(()->{getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);endBusy();new AlertDialog.Builder(this)
+          .setTitle(cancelled?"Exportação interrompida":processed<total?"Exportação parcial":"Extração concluída")
+          .setMessage(exported+" PNGs salvos em "+folder+".\n"+skipped+" não compatíveis; "+failed+" falhas; "+(total-processed)+" não processadas.\n"+(warning.isEmpty()?"":"\n"+warning+"\n")+"As imagens já salvas foram mantidas. Os originais não foram alterados.").setPositiveButton("OK",null).show();});
+      }catch(Throwable ex){main.post(()->getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));error(ex);}
+    });
+  }
   void saveBank(Uri tree){if(db==null||edits.isEmpty())return;Map<Integer,TextureDb.Edit> snapshot=new LinkedHashMap<>(edits);setBusy("Gerando DAT e TOC…");worker.execute(()->{
     File d=new File(getCacheDir(),"edited.dat"),t=new File(getCacheDir(),"edited.toc"),x=new File(getCacheDir(),"edited.txt");Uri dir=null,du=null,tu=null,xu=null;
     try{int n=db.export(d,t,snapshot,(done,total)->{if(cancel)throw new IOException("Operação cancelada");if(done%128==0||done==total)main.post(()->{if(progress!=null)progress.setMessage("Validando texturas: "+done+" / "+total);});});
@@ -147,6 +197,6 @@ public final class MainActivity extends Activity {
       main.post(()->{endBusy();new AlertDialog.Builder(this).setTitle("Exportação concluída").setMessage(n+" texturas editadas. DAT e TOC validados"+(writeTxt?" e TXT atualizado":"")+" em uma nova pasta TextureFusion. Os originais não foram modificados.").setPositiveButton("OK",null).show();});
     }catch(Throwable e){if(du!=null)try{DocumentsContract.deleteDocument(getContentResolver(),du);}catch(Exception ignored){}if(tu!=null)try{DocumentsContract.deleteDocument(getContentResolver(),tu);}catch(Exception ignored){}if(xu!=null)try{DocumentsContract.deleteDocument(getContentResolver(),xu);}catch(Exception ignored){}if(dir!=null)try{DocumentsContract.deleteDocument(getContentResolver(),dir);}catch(Exception ignored){}error(e);}finally{d.delete();t.delete();x.delete();}
   });}
-  void savePng(Uri u){if(current==null||original==null)return;TextureDb.Entry e=current;int[] px=original,rep=replacement;int rw=repW,rh=repH;Enhance.Settings s=settings();int outputScale=factor;setBusy("Gerando PNG…");worker.execute(()->{try{int w=e.width*outputScale,h=e.height*outputScale;int[] src=rep==null?Enhance.resize(px,e.width,e.height,w,h):Enhance.resize(rep,rw,rh,w,h);int[] dst=Enhance.process(src,w,h,s);int[] alpha=Enhance.resize(px,e.width,e.height,w,h);for(int i=0;i<dst.length;i++)dst[i]=(dst[i]&0xffffff)|(alpha[i]&0xff000000);Bitmap b=Bitmap.createBitmap(dst,w,h,Bitmap.Config.ARGB_8888);try(OutputStream o=getContentResolver().openOutputStream(u)){if(o==null||!b.compress(Bitmap.CompressFormat.PNG,100,o))throw new IOException("Erro no PNG");}b.recycle();main.post(()->{endBusy();toast("PNG HD salvo: "+w+" × "+h);});}catch(Throwable ex){error(ex);}});}
+  void savePng(Uri u){if(current==null||original==null)return;TextureDb.Entry e=current;int[] px=original,rep=replacement;int rw=repW,rh=repH;Enhance.Settings s=settings();int outputScale=factor;setBusy("Gerando PNG…");worker.execute(()->{try{int w=e.width*outputScale,h=e.height*outputScale;int[] src=rep==null?Enhance.resize(px,e.width,e.height,w,h):Enhance.resize(rep,rw,rh,w,h);int[] dst=Enhance.process(src,w,h,s);int[] alpha=Enhance.resize(px,e.width,e.height,w,h);for(int i=0;i<dst.length;i++)dst[i]=(dst[i]&0xffffff)|(alpha[i]&0xff000000);try(OutputStream o=getContentResolver().openOutputStream(u)){PngWriter.write(o,dst,w,h);}main.post(()->{endBusy();toast("PNG HD salvo: "+w+" × "+h);});}catch(Throwable ex){error(ex);}});}
   @Override protected void onDestroy(){super.onDestroy();cancel=true;thumbnails.shutdownNow();worker.execute(()->realSr.close());worker.shutdown();}
 }

@@ -1,4 +1,4 @@
-# Texture Fusion AI — 1.1
+# Texture Fusion AI — 1.2
 Editor Android nativo para bancos de texturas DAT/TOC compatíveis com BC1 e BC3. Sem API paga e sem enviar arquivos ao servidor.
 
 ## Uso
@@ -27,3 +27,11 @@ O código-fonte não inclui arquivos ou texturas do jogo.
 - Pesos em distribuição ONNX FP16 de https://huggingface.co/julienkay/Real-ESRGAN-onnx (modelo original BSD-3-Clause, https://github.com/xinntao/Real-ESRGAN). O script fetch_deps.sh baixa o modelo e o AAR, com SHA-256 fixado. Licenças são incluídas no APK. Veja https://github.com/microsoft/onnxruntime.
 - Teste JVM: 10.695 registros válidos; após mudar a resolução de 3 registros (128×128→256×256, 256×256→512×512 e 128×64→512×256), 10.720 registros restantes permaneceram idênticos byte por byte. TXT e mipmaps revalidados. Inferência ONNX CPU real em textura de 128×128 → 512×512 validada separadamente. A execução no GTA e no telefone está pendente.
 - APK ARM64 assinado com a mesma chave da 1.0. A compatibilidade de resolução alterada no jogo é experimental; mantenha backup.
+
+# 1.2 — exportação de banco em PNG
+- Botão **EXPORTAR TODOS OS PNGs** logo abaixo da galeria.
+- Decodifica todos os registros únicos compatíveis do banco carregado; mantém resolução e canais RGBA originais, sem IA, filtros ou ajustes.
+- Usa os nomes do TXT, quando fornecido, ou os índices. Nomes inválidos para sistema de arquivos são sanitizados e duplicatas recebem sufixo.
+- Armazena cada PNG em uma nova pasta escolhida com o seletor Android, mais `_indice.csv` com nomes, dimensões e eventuais falhas. Cancelamento conserva os PNGs concluídos.
+- Teste completo em JVM com os arquivos privados do usuário: 10.695 PNGs codificados, 28 registros não suportados preservados/ignorados, 31 PNGs reabertos e verificados pixel a pixel, sem colisões de nomes. Nenhum dado do jogo publicado no repositório.
+- A chave de assinatura anterior não estava disponível após a reinicialização do ambiente. A 1.2 usa um identificador independente (`br.com.texturefusion.editor`) e uma nova chave de assinatura mantida fora do repositório. Pode coexistir com a 1.1; não é uma atualização no mesmo pacote. A chave nova deve ser reutilizada para as futuras versões.
