@@ -1,4 +1,4 @@
-# Texture Fusion AI — 1.2
+# Texture Fusion AI — 1.3
 Editor Android nativo para bancos de texturas DAT/TOC compatíveis com BC1 e BC3. Sem API paga e sem enviar arquivos ao servidor.
 
 ## Uso
@@ -35,3 +35,12 @@ O código-fonte não inclui arquivos ou texturas do jogo.
 - Armazena cada PNG em uma nova pasta escolhida com o seletor Android, mais `_indice.csv` com nomes, dimensões e eventuais falhas. Cancelamento conserva os PNGs concluídos.
 - Teste completo em JVM com os arquivos privados do usuário: 10.695 PNGs codificados, 28 registros não suportados preservados/ignorados, 31 PNGs reabertos e verificados pixel a pixel, sem colisões de nomes. Nenhum dado do jogo publicado no repositório.
 - A chave de assinatura anterior não estava disponível após a reinicialização do ambiente. A 1.2 usa um identificador independente (`br.com.texturefusion.editor`) e uma nova chave de assinatura mantida fora do repositório. Pode coexistir com a 1.1; não é uma atualização no mesmo pacote. A chave nova deve ser reutilizada para as futuras versões.
+
+# 1.3 — substituição em lote por nome e comparação
+- Importe DAT, TOC e TXT do banco de destino. Use **Substituir em lote • Pasta PNG** e selecione a pasta com os PNGs. A leitura é local e não recursiva.
+- Cruza nomes exatos sem distinguir maiúsculas/minúsculas. Usa `_indice.csv` da exportação da 1.2 para recuperar nomes originais, inclusive nomes sanitizados. Não adivinha índices e nunca troca candidatos ambíguos.
+- Mostra correspondências, registros sem substituição e PNGs não utilizados, com pesquisa e comparação lado a lado sob demanda. A comparação passa pela mesma compressão BC do arquivo exportado.
+- A resolução HD original do PNG é usada quando o fator inteiro e potência de dois é compatível; caso contrário mantém as dimensões originais. Texturas com proporção diferente, nomes duplicados, formatos incompatíveis ou PNGs ilegíveis são preservadas. Transparência original por padrão; opção de usar alfa do PNG.
+- Após confirmação, cria uma cópia independente do banco em nova pasta, atualiza TXT quando necessário e grava `relatorio_substituicao.csv`. Falha numa textura preserva aquele registro, sem cancelar o restante; cancelamento aborta a cópia.
+- Teste em JVM com banco do usuário: três nomes encontrados, dois PNGs substituídos, uma falha simulada preservada, um PNG sem destino, 10.721 registros intactos. As prévias BC coincidiram pixel a pixel com o arquivo exportado. Nenhuma textura privada foi publicada.
+- APK ARM64 com mesmo pacote e assinatura da 1.2. A execução no dispositivo e no jogo ainda precisa ser validada.
