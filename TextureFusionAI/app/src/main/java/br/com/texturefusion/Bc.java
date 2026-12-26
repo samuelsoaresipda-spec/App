@@ -32,4 +32,22 @@ final class Bc {
       put(raw,q,a);put(raw,q+2,b);for(int i=0;i<4;i++)raw[q+4+i]=(byte)(bits>>>(8*i));
     }
   }
+  // New dimensions require new BC blocks, including alpha; do not reuse old endpoints.
+  static byte[] encodeNew(int[] pixels,int w,int h,int bs){
+    byte[] raw=new byte[TextureDb.bytes(w,h,bs)];int p=0;
+    for(int y=0;y<h;y+=4)for(int x=0;x<w;x+=4,p+=bs){
+      if(bs==8){int bits=0;boolean transparent=false;for(int i=0;i<16;i++){int a=pixels[Math.min(h-1,y+i/4)*w+Math.min(w-1,x+i%4)]>>>24;if(a<128){bits|=3<<(2*i);transparent=true;}}
+        if(!transparent){put(raw,p,1);put(raw,p+2,0);}
+        for(int i=0;i<4;i++)raw[p+4+i]=(byte)(bits>>>(8*i));
+      }else{
+        int[] al=new int[16];int lo=255,hi=0;for(int i=0;i<16;i++){al[i]=pixels[Math.min(h-1,y+i/4)*w+Math.min(w-1,x+i%4)]>>>24;lo=Math.min(lo,al[i]);hi=Math.max(hi,al[i]);}
+        raw[p]=(byte)hi;raw[p+1]=(byte)lo;int[] pal=new int[8];pal[0]=hi;pal[1]=lo;
+        if(hi>lo){for(int k=1;k<=6;k++)pal[k+1]=((7-k)*hi+k*lo)/7;}
+        else{for(int k=1;k<=4;k++)pal[k+1]=((5-k)*hi+k*lo)/5;pal[6]=0;pal[7]=255;}
+        long bits=0;for(int i=0;i<16;i++){int best=0,err=999;for(int k=0;k<8;k++){int d=Math.abs(al[i]-pal[k]);if(d<err){err=d;best=k;}}bits|=(long)best<<(3*i);}
+        for(int k=0;k<6;k++)raw[p+2+k]=(byte)(bits>>>(8*k));
+      }
+    }
+    encodeColors(raw,0,w,h,bs,pixels);return raw;
+  }
 }

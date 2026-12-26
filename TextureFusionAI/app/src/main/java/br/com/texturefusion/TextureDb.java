@@ -12,7 +12,7 @@ public final class TextureDb implements Closeable {
     public String toString(){return name+"  ·  "+width+" × "+height+"  ·  "+(block==8?"BC1":block==16?"BC3":"Original");}
   }
   public interface Progress { void update(int done,int total) throws IOException; }
-  public interface Edit { int[] apply(Entry e,int[] pixels,int w,int h) throws IOException; }
+  public interface Edit { int[] apply(Entry e,int[] pixels,int w,int h) throws IOException; default int scale(){return 1;} }
   private final RandomAccessFile data;
   private final int[] offsets;
   public final ArrayList<Entry> entries=new ArrayList<>();
@@ -74,6 +74,26 @@ public final class TextureDb implements Closeable {
     }return valid;
   }
   public synchronized int[] preview(Entry e)throws IOException{byte[] raw=expand(e);if(raw.length<bytes(e.width,e.height,e.block))throw new IOException("Textura truncada");return Bc.decode(raw,0,e.width,e.height,e.block);}
+  public static final class Thumb {
+    public final int[] pixels; public final int w,h;
+    Thumb(int[] p,int w,int h){pixels=p;this.w=w;this.h=h;}
+  }
+  public synchronized Thumb thumbnail(Entry e)throws IOException{
+    byte[] raw=expand(e);int p=0,w=e.width,h=e.height;
+    while(Math.max(w,h)>128){int nw=Math.max(1,w/2),nh=Math.max(1,h/2),n=bytes(w,h,e.block);if(p+n+bytes(nw,nh,e.block)>raw.length)break;p+=n;w=nw;h=nh;}
+    if(Math.max(w,h)<=256)return new Thumb(Bc.decode(raw,p,w,h,e.block),w,h);
+    float scale=128f/Math.max(w,h);int tw=Math.max(1,Math.round(w*scale)),th=Math.max(1,Math.round(h*scale));int[] dst=new int[tw*th];int last=-1;int[] block=null;
+    for(int y=0;y<th;y++)for(int x=0;x<tw;x++){int sx=x*w/tw,sy=y*h/th;int at=p+((sy/4)*((w+3)/4)+sx/4)*e.block;if(at!=last){block=Bc.decode(raw,at,4,4,e.block);last=at;}dst[y*tw+x]=block[(sy%4)*4+sx%4];}
+    return new Thumb(dst,tw,th);
+  }
+  public static int scaled(int dimension,int scale){return Math.min(4096,dimension*scale);}
+  public void exportTxt(File input,File output,Map<Integer,Edit> edits)throws IOException{
+    // Preserve bytes, including original CRLF/LF line endings and encoding.
+    String all;try(InputStream in=new FileInputStream(input);ByteArrayOutputStream b=new ByteArrayOutputStream()){byte[] buf=new byte[65536];int n;while((n=in.read(buf))>=0)b.write(buf,0,n);all=new String(b.toByteArray(),"ISO-8859-1");}
+    Pattern pattern=Pattern.compile("(?m)^([^\r\n]*)(\r?\n|$)");Matcher m=pattern.matcher(all);StringBuilder out=new StringBuilder(all.length()+128);int index=0;int changed=0;
+    while(m.find()){String line=m.group(1);if(line.trim().startsWith("\"")){int i=index++;if(i>=offsets.length)throw new IOException("TXT incompatível");Entry e=byOffset.get(offsets[i]);Edit edit=e==null?null:edits.get(e.index);if(edit!=null&&edit.scale()>1&&line.contains("width=")&&line.contains("height=")){line=line.replaceFirst("\\bwidth=\\d+","width="+scaled(e.width,edit.scale())).replaceFirst("\\bheight=\\d+","height="+scaled(e.height,edit.scale()));changed++;}}out.append(line).append(m.group(2));}
+    if(index!=offsets.length)throw new IOException("TXT incompatível");try(OutputStream os=new FileOutputStream(output)){os.write(out.toString().getBytes("ISO-8859-1"));}
+  }
   public synchronized int export(File dat,File toc,Map<Integer,Edit> edits,Progress cb)throws IOException{
     if(edits.isEmpty())throw new IOException("Nenhuma textura selecionada");
     int[] result=offsets.clone();HashMap<Integer,Integer> positions=new HashMap<>();long pos=0;int done=0,changed=0;
@@ -85,7 +105,19 @@ public final class TextureDb implements Closeable {
         positions.put(e.offset,(int)pos);
         Edit edit=edits.get(e.index);
         if(edit==null){data.seek(e.offset);int left=e.end-e.offset;while(left>0){int n=Math.min(left,buf.length);data.readFully(buf,0,n);out.write(buf,0,n);left-=n;}pos+=e.end-e.offset;continue;}
-        byte[] raw=expand(e);int p=0,w=e.width,h=e.height;
+        byte[] raw=expand(e);int p=0,w=e.width,h=e.height;int ow=w,oh=h;
+        if(edit.scale()>1){
+          ow=scaled(w,edit.scale());oh=scaled(h,edit.scale());if(ow==w&&oh==h)throw new IOException("A textura já está no limite de resolução");
+          int count=0,tw=w,th=h;int lastW=w,lastH=h;
+          while(p<raw.length){int n=bytes(tw,th,e.block);if(p+n>raw.length)throw new IOException("Mip incompleto");p+=n;count++;lastW=tw;lastH=th;tw=Math.max(1,tw/2);th=Math.max(1,th/2);}
+          int[] orig=Bc.decode(raw,0,w,h,e.block);int[] up=Enhance.resize(orig,w,h,ow,oh);int[] edited=edit.apply(e,up,ow,oh);if(edited==null||edited.length!=up.length)throw new IOException("Resolução incompatível");
+          for(int k=0;k<edited.length;k++)edited[k]=(edited[k]&0xffffff)|(up[k]&0xff000000);
+          ByteArrayOutputStream blocks=new ByteArrayOutputStream();tw=ow;th=oh;int[] mip=edited;
+          while(true){byte[] b=Bc.encodeNew(mip,tw,th,e.block);blocks.write(b);if(cb!=null)cb.update(done,entries.size());
+            if(count==1||(tw<=lastW&&th<=lastH)||(tw==1&&th==1))break;
+            int nw=Math.max(1,tw/2),nh=Math.max(1,th/2);mip=Enhance.resize(mip,tw,th,nw,nh);tw=nw;th=nh;}
+          raw=blocks.toByteArray();
+        }else{
         while(p<raw.length){int n=bytes(w,h,e.block);if(p+n>raw.length)throw new IOException("Mip incompleto: "+e.name);
           int[] pixels=Bc.decode(raw,p,w,h,e.block);int[] edited=edit.apply(e,pixels,w,h);
           if(edited==null||edited.length!=pixels.length)throw new IOException("Tamanho de textura incompatível");
@@ -94,7 +126,8 @@ public final class TextureDb implements Closeable {
           w=Math.max(1,w/2);h=Math.max(1,h/2);
         }
         if(p<bytes(e.width,e.height,e.block))throw new IOException("Textura truncada");
-        write32(out,e.id);write16(out,e.width);write16(out,e.height|e.flags);write32(out,raw.length+4);write32(out,0);out.write(raw);pos+=16L+raw.length;changed++;
+        }
+        write32(out,e.id);write16(out,ow);write16(out,oh|e.flags);write32(out,raw.length+4);write32(out,0);out.write(raw);pos+=16L+raw.length;changed++;
       }
     }catch(IOException|RuntimeException e){dat.delete();throw e;}
     if(pos>Integer.MAX_VALUE){dat.delete();throw new IOException("Banco grande demais");}
@@ -105,5 +138,5 @@ public final class TextureDb implements Closeable {
     if(cb!=null)cb.update(entries.size(),entries.size());
     return changed;
   }
-  @Override public void close()throws IOException{data.close();}
+  @Override public synchronized void close()throws IOException{data.close();}
 }

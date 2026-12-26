@@ -1,4 +1,4 @@
-# Texture Fusion AI — 1.0
+# Texture Fusion AI — 1.1
 Editor Android nativo para bancos de texturas DAT/TOC compatíveis com BC1 e BC3. Sem API paga e sem enviar arquivos ao servidor.
 
 ## Uso
@@ -19,3 +19,11 @@ O codec valida cabeçalhos, offsets, RLE, mipmaps e dimensões. Mantém os índi
 Android SDK 35, build-tools 35.0.0, Java 17+ e zip. Execute `ANDROID_HOME=/caminho/sdk bash build.sh`. Opcional: `ECJ_JAR` para compilar sem javac. O APK é assinado com a chave de teste configurada no ambiente; chaves privadas não fazem parte do repositório. Use a mesma chave para atualizar sem desinstalar. Não é uma distribuição Play Store.
 
 O código-fonte não inclui arquivos ou texturas do jogo.
+
+# 1.1 — galeria + super-resolução
+- Galeria de três colunas, miniaturas carregadas sob demanda usando mips e cache LRU.
+- Escolha resolução original, 2× ou 4× por textura; limite 4096 por lado. Pode alterar DAT/TOC, e exporta TXT atualizado quando carregado. O redimensionamento em lote não executa o modelo neural individual.
+- Botão **Reconstruir com IA** usa Real-ESRGAN general x4v3, pré-treinado, via ONNX Runtime 1.22.0 CPU ARM64, offline. O resultado x4 é reduzido para x2 quando selecionado. A edição de alfa é baseada na imagem original; em resolução nova a transparência é redimensionada e recomprimida.
+- Pesos em distribuição ONNX FP16 de https://huggingface.co/julienkay/Real-ESRGAN-onnx (modelo original BSD-3-Clause, https://github.com/xinntao/Real-ESRGAN). O script fetch_deps.sh baixa o modelo e o AAR, com SHA-256 fixado. Licenças são incluídas no APK. Veja https://github.com/microsoft/onnxruntime.
+- Teste JVM: 10.695 registros válidos; após mudar a resolução de 3 registros (128×128→256×256, 256×256→512×512 e 128×64→512×256), 10.720 registros restantes permaneceram idênticos byte por byte. TXT e mipmaps revalidados. Inferência ONNX CPU real em textura de 128×128 → 512×512 validada separadamente. A execução no GTA e no telefone está pendente.
+- APK ARM64 assinado com a mesma chave da 1.0. A compatibilidade de resolução alterada no jogo é experimental; mantenha backup.

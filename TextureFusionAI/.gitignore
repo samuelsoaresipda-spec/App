@@ -1,3 +1,5 @@
 build/
 *.keystore
 *.jks
+app/src/main/assets/*.onnx
+app/src/main/assets/NOTICE-ONNXRuntime.txt
