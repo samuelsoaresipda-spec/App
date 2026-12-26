@@ -1,4 +1,4 @@
-# Texture Fusion AI — 1.3
+# Texture Fusion AI — 1.3.1
 Editor Android nativo para bancos de texturas DAT/TOC compatíveis com BC1 e BC3. Sem API paga e sem enviar arquivos ao servidor.
 
 ## Uso
@@ -44,3 +44,9 @@ O código-fonte não inclui arquivos ou texturas do jogo.
 - Após confirmação, cria uma cópia independente do banco em nova pasta, atualiza TXT quando necessário e grava `relatorio_substituicao.csv`. Falha numa textura preserva aquele registro, sem cancelar o restante; cancelamento aborta a cópia.
 - Teste em JVM com banco do usuário: três nomes encontrados, dois PNGs substituídos, uma falha simulada preservada, um PNG sem destino, 10.721 registros intactos. As prévias BC coincidiram pixel a pixel com o arquivo exportado. Nenhuma textura privada foi publicada.
 - APK ARM64 com mesmo pacote e assinatura da 1.2. A execução no dispositivo e no jogo ainda precisa ser validada.
+
+# 1.3.1 — compatibilidade com o seletor de arquivos Android
+- A importação individual não filtra mais por MIME de imagem; o conteúdo é validado na decodificação.
+- Subpastas e arquivos criados por SAF são normalizados para URIs da árvore de permissões selecionada. Evita perda de acesso quando um provedor retorna URI de documento isolado.
+- A extração PNG informa também a contagem de imagens visíveis pela consulta Android ao diretório, quando suportada pelo provedor.
+- Assinatura e pacote mantidos da 1.2/1.3. Compilação e assinatura verificadas; comportamento específico do provedor do aparelho ainda não testado.

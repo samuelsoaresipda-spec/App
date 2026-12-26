@@ -85,7 +85,7 @@ public final class MainActivity extends Activity {
     aiStatus=label("Real-ESRGAN • modelo local, sem internet ou API.",12,MUTED);root.addView(aiStatus);
     controls=new LinearLayout(this);controls.setOrientation(1);root.addView(controls);
     brightness=slider(0,"Luminosidade",100,50);contrast=slider(1,"Contraste",100,50);saturation=slider(2,"Saturação",100,50);sharpness=slider(3,"Nitidez",100,20);neural=slider(4,"Detalhe fino (IA leve)",100,0);
-    LinearLayout opts=row();weighted(opts,button("Restaurar",()->{replacement=null;setFactor(1);aiStatus.setText("Real-ESRGAN • modelo local, sem internet ou API.");brightness.setProgress(50);contrast.setProgress(50);saturation.setProgress(50);sharpness.setProgress(0);neural.setProgress(0);refresh();}),46);weighted(opts,button("Importar PNG",()->{if(current!=null)pick(4,"image/*");else toast("Selecione uma textura");}),46);weighted(opts,button("Exportar PNG",()->{if(current!=null&&original!=null)createPng();else toast("Selecione uma textura");}),46);root.addView(opts);
+    LinearLayout opts=row();weighted(opts,button("Restaurar",()->{replacement=null;setFactor(1);aiStatus.setText("Real-ESRGAN • modelo local, sem internet ou API.");brightness.setProgress(50);contrast.setProgress(50);saturation.setProgress(50);sharpness.setProgress(0);neural.setProgress(0);refresh();}),46);weighted(opts,button("Importar PNG",()->{if(current!=null)pick(4,"*/*");else toast("Selecione uma textura");}),46);weighted(opts,button("Exportar PNG",()->{if(current!=null&&original!=null)createPng();else toast("Selecione uma textura");}),46);root.addView(opts);
     add=button("Salvar ajuste na seleção",()->queueCurrent());add.setTextColor(ACCENT);root.addView(add,new LinearLayout.LayoutParams(-1,dp(50)));
     LinearLayout batch=row();weighted(batch,button("Selecionar busca",()->batch()),48);weighted(batch,button("Remover atual",()->{if(current!=null){edits.remove(current.index);updateCount();}}),48);weighted(batch,button("Limpar seleção",()->{edits.clear();updateCount();}),48);root.addView(batch);
     export=button("EXPORTAR DAT + TOC (0)",()->exportPick());export.setTextColor(BG);export.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ACCENT));root.addView(export,new LinearLayout.LayoutParams(-1,dp(54)));
@@ -142,7 +142,21 @@ public final class MainActivity extends Activity {
   }
   void queueCurrent(){if(current==null||original==null){toast("Selecione uma textura");return;}if(current.width*factor>4096||current.height*factor>4096){toast("Resolução excede 4096");return;}edits.put(current.index,getEdit(settings(),replacement,repW,repH,factor));updateCount();toast("Ajuste salvo na seleção • "+(factor==1?"Original":factor+"×"));}
   void batch(){if(db==null||shown.isEmpty()){toast("Nenhum resultado");return;}if(replacement!=null){toast("Para várias texturas, restaure a imagem importada ou reconstruída");return;}ArrayList<TextureDb.Entry> group=new ArrayList<>();int scale=factor;for(TextureDb.Entry e:shown)if(e.editable()&&e.width*scale<=4096&&e.height*scale<=4096)group.add(e);if(group.isEmpty())return;Enhance.Settings s=settings();new AlertDialog.Builder(this).setTitle("Aplicar ajustes a "+group.size()+" texturas?").setMessage("Resolução: "+scale+"×. Este lote utiliza os filtros e redimensionamento, não o modelo Real-ESRGAN individual. Atenção: HD pode aumentar muito o banco.").setNegativeButton("Cancelar",null).setPositiveButton("Selecionar",(d,w)->{for(TextureDb.Entry e:group)edits.put(e.index,getEdit(s,null,0,0,scale));updateCount();}).show();}
-  Uri targetFile(Uri parent,String mime,String filename)throws IOException{Uri u=DocumentsContract.createDocument(getContentResolver(),parent,mime,filename);if(u==null)throw new IOException("Não foi possível criar "+filename);return u;}
+  Uri targetFile(Uri parent,String mime,String filename)throws IOException{
+    Uri created=DocumentsContract.createDocument(getContentResolver(),parent,mime,filename);
+    if(created==null)throw new IOException("Não foi possível criar "+filename);
+    // Some document providers return a standalone document URI; retain the selected tree grant
+    // for all nested folders and files so opening and writing still has permission.
+    if(DocumentsContract.isTreeUri(parent))return DocumentsContract.buildDocumentUriUsingTree(parent,DocumentsContract.getDocumentId(created));
+    return created;
+  }
+  int countVisiblePngs(Uri tree,Uri dir)throws IOException{
+    Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,DocumentsContract.getDocumentId(dir));int n=0;
+    try(Cursor c=getContentResolver().query(children,new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},null,null,null)){
+      if(c==null)throw new IOException("Pasta não pôde ser consultada");
+      while(c.moveToNext()){String name=c.getString(0);if(name!=null&&name.toLowerCase(Locale.ROOT).endsWith(".png"))n++;}
+    }return n;
+  }
   void exportPick(){if(edits.isEmpty()){toast("Salve ao menos um ajuste");return;}boolean hd=false;for(TextureDb.Edit edit:edits.values())if(edit.scale()>1)hd=true;Runnable choose=()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);startActivityForResult(i,5);};if(!hd){choose.run();return;}new AlertDialog.Builder(this).setTitle("Exportar texturas HD?").setMessage(txt==null?"Você não carregou o TXT. DAT e TOC terão as novas dimensões, mas o jogo pode exigir atualização do TXT. Recomendamos importar o TXT antes do teste.":"As dimensões serão alteradas no DAT e também no TXT. Teste com backup: o jogo pode ter limites de resolução.").setNegativeButton("Cancelar",null).setPositiveButton("Exportar",(d,w)->choose.run()).show();}
   void pickPngFolder(){
     TextureDb bank=db;if(bank==null){toast("Abra DAT e TOC primeiro");return;}
@@ -185,10 +199,11 @@ public final class MainActivity extends Activity {
         }
         try{Uri index=targetFile(dir,"text/csv","_indice.csv");try(OutputStream out=getContentResolver().openOutputStream(index)){if(out==null)throw new IOException("Índice indisponível");out.write(report.toString().getBytes("UTF-8"));}}
         catch(Exception ex){if(failure.isEmpty())failure="Não foi possível gravar o índice CSV.";}
-        final int exported=ok,skipped=skip,failed=fail,processed=done;final String warning=failure;final boolean cancelled=cancel;
+        int visible=-1;try{visible=countVisiblePngs(tree,dir);}catch(Exception ignored){}
+        final int exported=ok,skipped=skip,failed=fail,processed=done,verifiedVisible=visible;final String warning=failure;final boolean cancelled=cancel;
         main.post(()->{getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);endBusy();new AlertDialog.Builder(this)
           .setTitle(cancelled?"Exportação interrompida":processed<total?"Exportação parcial":"Extração concluída")
-          .setMessage(exported+" PNGs salvos em "+folder+".\n"+skipped+" não compatíveis; "+failed+" falhas; "+(total-processed)+" não processadas.\n"+(warning.isEmpty()?"":"\n"+warning+"\n")+"As imagens já salvas foram mantidas. Os originais não foram alterados.").setPositiveButton("OK",null).show();});
+          .setMessage(exported+" PNGs salvos em "+folder+".\n"+(verifiedVisible>=0?verifiedVisible+" PNGs encontrados na pasta pelo Android.\n":"")+skipped+" não compatíveis; "+failed+" falhas; "+(total-processed)+" não processadas.\n"+(warning.isEmpty()?"":"\n"+warning+"\n")+"As imagens já salvas foram mantidas. Os originais não foram alterados.").setPositiveButton("OK",null).show();});
       }catch(Throwable ex){main.post(()->getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));error(ex);}
     });
   }
