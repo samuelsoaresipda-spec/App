@@ -50,3 +50,9 @@ O código-fonte não inclui arquivos ou texturas do jogo.
 - Subpastas e arquivos criados por SAF são normalizados para URIs da árvore de permissões selecionada. Evita perda de acesso quando um provedor retorna URI de documento isolado.
 - A extração PNG informa também a contagem de imagens visíveis pela consulta Android ao diretório, quando suportada pelo provedor.
 - Assinatura e pacote mantidos da 1.2/1.3. Compilação e assinatura verificadas; comportamento específico do provedor do aparelho ainda não testado.
+
+# 1.3.2 — leitura direta de PNGs
+- O seletor Android pode omitir arquivos reais em pastas grandes ou não indexadas. Importação individual e lote oferecem também um navegador interno com contagem real de PNGs e leitura direta do armazenamento compartilhado.
+- A leitura direta requer autorização explícita de acesso a todos os arquivos (Android 11+) ou leitura do armazenamento (Android 8–10). O seletor Android permanece disponível sem essa permissão adicional. A seleção direta permite navegar no armazenamento interno e começa em Downloads ou na última pasta utilizada. Não altera os PNGs originais.
+- O relatório indica o método de leitura, mostra motivos de não correspondência por padrão quando não há correspondências e sempre exibe Executar (n); com zero, não exporta nem altera o banco.
+- Teste JVM: dez nomes fornecidos pelo usuário reconhecidos exatamente no banco privado, dez arquivos enumerados diretamente, cabeçalhos e proporções válidos. Regressão de substituição passou com 10.721 registros preservados byte a byte. Nenhum arquivo de jogo incluído no repositório. A autorização e o navegador no aparelho ainda precisam ser testados.

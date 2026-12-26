@@ -9,6 +9,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.content.pm.PackageManager;
 import android.view.*;
 import android.widget.*;
 import android.text.*;
@@ -27,6 +29,7 @@ public final class MainActivity extends Activity {
   final RealSr realSr=new RealSr(); final ThreadPoolExecutor thumbnails=new ThreadPoolExecutor(2,2,20,TimeUnit.SECONDS,new LinkedBlockingQueue<Runnable>(48),new ThreadPoolExecutor.DiscardOldestPolicy());
   final LruCache<String,Bitmap> thumbCache=new LruCache<String,Bitmap>(12*1024*1024){protected int sizeOf(String k,Bitmap b){return b.getByteCount();}};
   FolderMatcher.Plan pendingBatch,lastBatch; boolean keepBatchHD=true,useBatchAlpha=false,lastBatchAlpha=false; Set<Integer> lastApplied=Collections.emptySet(); Map<Integer,String> lastFailures=Collections.emptyMap();
+  boolean localPickerSingle=false;
   int[] original,replacement; int repW,repH; boolean busy=false; volatile int previewVersion=0; volatile boolean cancel=false; ProgressDialog progress;
   @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);build();}
   int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -85,7 +88,7 @@ public final class MainActivity extends Activity {
     aiStatus=label("Real-ESRGAN • modelo local, sem internet ou API.",12,MUTED);root.addView(aiStatus);
     controls=new LinearLayout(this);controls.setOrientation(1);root.addView(controls);
     brightness=slider(0,"Luminosidade",100,50);contrast=slider(1,"Contraste",100,50);saturation=slider(2,"Saturação",100,50);sharpness=slider(3,"Nitidez",100,20);neural=slider(4,"Detalhe fino (IA leve)",100,0);
-    LinearLayout opts=row();weighted(opts,button("Restaurar",()->{replacement=null;setFactor(1);aiStatus.setText("Real-ESRGAN • modelo local, sem internet ou API.");brightness.setProgress(50);contrast.setProgress(50);saturation.setProgress(50);sharpness.setProgress(0);neural.setProgress(0);refresh();}),46);weighted(opts,button("Importar PNG",()->{if(current!=null)pick(4,"*/*");else toast("Selecione uma textura");}),46);weighted(opts,button("Exportar PNG",()->{if(current!=null&&original!=null)createPng();else toast("Selecione uma textura");}),46);root.addView(opts);
+    LinearLayout opts=row();weighted(opts,button("Restaurar",()->{replacement=null;setFactor(1);aiStatus.setText("Real-ESRGAN • modelo local, sem internet ou API.");brightness.setProgress(50);contrast.setProgress(50);saturation.setProgress(50);sharpness.setProgress(0);neural.setProgress(0);refresh();}),46);weighted(opts,button("Importar PNG",()->{if(current!=null)choosePngAccess(true);else toast("Selecione uma textura");}),46);weighted(opts,button("Exportar PNG",()->{if(current!=null&&original!=null)createPng();else toast("Selecione uma textura");}),46);root.addView(opts);
     add=button("Salvar ajuste na seleção",()->queueCurrent());add.setTextColor(ACCENT);root.addView(add,new LinearLayout.LayoutParams(-1,dp(50)));
     LinearLayout batch=row();weighted(batch,button("Selecionar busca",()->batch()),48);weighted(batch,button("Remover atual",()->{if(current!=null){edits.remove(current.index);updateCount();}}),48);weighted(batch,button("Limpar seleção",()->{edits.clear();updateCount();}),48);root.addView(batch);
     export=button("EXPORTAR DAT + TOC (0)",()->exportPick());export.setTextColor(BG);export.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ACCENT));root.addView(export,new LinearLayout.LayoutParams(-1,dp(54)));
@@ -103,9 +106,11 @@ public final class MainActivity extends Activity {
   void setBusy(String message){busy=true;cancel=false;progress=new ProgressDialog(this);progress.setMessage(message);progress.setCancelable(false);progress.setButton(DialogInterface.BUTTON_NEGATIVE,"Cancelar",(d,w)->cancel=true);progress.show();}
   void endBusy(){busy=false;if(progress!=null){progress.dismiss();progress=null;}}
   void error(Throwable e){main.post(()->{endBusy();new AlertDialog.Builder(this).setTitle("Não foi possível concluir").setMessage(e.getMessage()==null?e.toString():e.getMessage()).setPositiveButton("OK",null).show();});}
-  @Override protected void onActivityResult(int req,int result,Intent intent){super.onActivityResult(req,result,intent);if(result!=RESULT_OK||intent==null||intent.getData()==null||busy)return;Uri u=intent.getData();
+  @Override protected void onActivityResult(int req,int result,Intent intent){super.onActivityResult(req,result,intent);
+    if(req==10){if(hasDirectAccess())openLocalPicker(localStart(),localPickerSingle);else toast("Acesso direto não autorizado. Use o seletor Android ou conceda a permissão.");return;}
+    if(result!=RESULT_OK||intent==null||intent.getData()==null||busy)return;Uri u=intent.getData();
     if(req==5){saveBank(u);return;}if(req==6){savePng(u);return;}if(req==7){saveAllPng(u);return;}if(req==8){scanReplacementFolder(u);return;}if(req==9){saveReplacementBank(u);return;}
-    if(req==4){setBusy("Carregando imagem…");worker.execute(()->{try{BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;try(InputStream i=getContentResolver().openInputStream(u)){BitmapFactory.decodeStream(i,null,opt);}if(opt.outWidth<1||opt.outHeight<1||opt.outWidth>4096||opt.outHeight>4096)throw new IOException("Imagem inválida ou maior que 4096 × 4096");Bitmap b;try(InputStream i=getContentResolver().openInputStream(u)){b=BitmapFactory.decodeStream(i);}if(b==null)throw new IOException("Imagem inválida");int w=b.getWidth(),h=b.getHeight();int[] px=new int[w*h];b.getPixels(px,0,w,0,0,w,h);b.recycle();main.post(()->{replacement=px;repW=w;repH=h;endBusy();refresh();});}catch(Throwable e){error(e);}});return;}
+    if(req==4){importSinglePng(u);return;}
     if(req<1||req>3)return;String filename=name(u,req==1?"gta3.etc.dat":req==2?"gta3.etc.toc":"gta3.txt");
     setBusy("Importando "+filename+"…");worker.execute(()->{try{
       File f=cache(u,req==1?"input.dat.tmp":req==2?"input.toc.tmp":"input_"+System.nanoTime()+".txt.tmp");
@@ -119,6 +124,7 @@ public final class MainActivity extends Activity {
       TextureDb next=opened;main.post(()->{db=next;edits.clear();pendingBatch=null;lastBatch=null;current=null;original=null;replacement=null;setFactor(1);before.setImageDrawable(null);after.setImageDrawable(null);selected.setText("Selecione uma textura");endBusy();status.setText(info);filter();updateCount();});
     }catch(Throwable e){main.post(()->{db=null;current=null;original=null;edits.clear();filter();updateCount();});error(e);}});
   }
+  void importSinglePng(Uri u){setBusy("Carregando imagem…");worker.execute(()->{try{BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;try(InputStream i=getContentResolver().openInputStream(u)){BitmapFactory.decodeStream(i,null,opt);}if(opt.outWidth<1||opt.outHeight<1||opt.outWidth>4096||opt.outHeight>4096)throw new IOException("Imagem inválida ou maior que 4096 × 4096");Bitmap b;try(InputStream i=getContentResolver().openInputStream(u)){b=BitmapFactory.decodeStream(i);}if(b==null)throw new IOException("Imagem inválida");int w=b.getWidth(),h=b.getHeight();int[] px=new int[w*h];b.getPixels(px,0,w,0,0,w,h);b.recycle();main.post(()->{replacement=px;repW=w;repH=h;endBusy();refresh();});}catch(Throwable e){error(e);}});}
   void filter(){shown.clear();if(db!=null){String q=search.getText().toString().trim().toLowerCase(Locale.ROOT);for(TextureDb.Entry e:db.entries)if(q.isEmpty()||e.name.toLowerCase(Locale.ROOT).contains(q)||String.valueOf(e.index).contains(q))shown.add(e);}adapter.notifyDataSetChanged();count.setText(shown.size()+" resultados · "+edits.size()+" selecionadas");}
   void updateCount(){adapter.notifyDataSetChanged();count.setText(shown.size()+" resultados · "+edits.size()+" selecionadas");export.setText("EXPORTAR DAT + TOC ("+edits.size()+")");}
   void open(TextureDb.Entry e){if(!e.editable()){toast("Formato preservado; edição não disponível");return;}setBusy("Decodificando textura…");worker.execute(()->{try{int[] px=db.preview(e);main.post(()->{current=e;original=px;replacement=null;setFactor(1);aiStatus.setText("Real-ESRGAN • modelo local, sem internet ou API.");selected.setText(e.name);updateDetails();before.setImageBitmap(Bitmap.createBitmap(px,e.width,e.height,Bitmap.Config.ARGB_8888));endBusy();refresh();});}catch(Throwable ex){error(ex);}});}
@@ -210,7 +216,71 @@ public final class MainActivity extends Activity {
   void pickReplacementFolder(){
     if(db==null){toast("Abra o DAT e TOC do GTA que deseja modificar");return;}
     if(txt==null){new AlertDialog.Builder(this).setTitle("TXT necessário").setMessage("Carregue também o TXT do banco de destino. A substituição em lote precisa dos nomes reais para não trocar texturas erradas.").setPositiveButton("Abrir TXT",(d,w)->pick(3,"*/*")).setNegativeButton("Cancelar",null).show();return;}
-    Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);startActivityForResult(i,8);
+    choosePngAccess(false);
+  }
+  boolean hasDirectAccess(){
+    return Build.VERSION.SDK_INT>=30?Environment.isExternalStorageManager():checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED;
+  }
+  void choosePngAccess(boolean single){
+    new AlertDialog.Builder(this).setTitle(single?"Importar PNG":"Escolher pasta de PNGs")
+      .setMessage("A leitura direta encontra os PNGs reais da memória, mesmo quando o seletor do Android não os exibe. Recomendado para pastas grandes. Nenhum arquivo será modificado durante a leitura.")
+      .setPositiveButton("Leitura direta",(d,w)->requestDirectAccess(single))
+      .setNeutralButton("Seletor Android",(d,w)->{if(single)pick(4,"*/*");else {Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);startActivityForResult(i,8);}})
+      .setNegativeButton("Cancelar",null).show();
+  }
+  void requestDirectAccess(boolean single){
+    localPickerSingle=single;
+    if(hasDirectAccess()){openLocalPicker(localStart(),single);return;}
+    new AlertDialog.Builder(this).setTitle("Permitir acesso aos arquivos?")
+      .setMessage("Para ler diretamente pastas como Download/Skins, o Android exige a permissão de acesso a todos os arquivos (ou leitura do armazenamento em versões antigas). Ative para Texture Fusion AI e volte. O app só lerá a pasta que você escolher.")
+      .setNegativeButton("Cancelar",null).setPositiveButton("Abrir permissões",(d,w)->{
+        if(Build.VERSION.SDK_INT>=30){try{startActivityForResult(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:"+getPackageName())),10);}catch(Exception e){try{startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),10);}catch(Exception ex){toast("Abra permissões do aplicativo nas configurações.");}}}
+        else requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE},11);
+      }).show();
+  }
+  @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] result){
+    super.onRequestPermissionsResult(requestCode,permissions,result);
+    if(requestCode==11&&hasDirectAccess())openLocalPicker(localStart(),localPickerSingle);
+  }
+  File localStart(){
+    File download=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+    File last=new File(getPreferences(MODE_PRIVATE).getString("last_png_folder",download.getAbsolutePath()));
+    return last.isDirectory()?last:Environment.getExternalStorageDirectory();
+  }
+  void openLocalPicker(File folder,boolean single){
+    // The custom browser stays inside shared internal storage and opens only the chosen directory.
+    try{folder=folder.getCanonicalFile();File base=Environment.getExternalStorageDirectory().getCanonicalFile();
+      if(!folder.equals(base)&&!folder.getPath().startsWith(base.getPath()+File.separator))folder=base;
+      final File dir=folder,rootDir=base;
+      File[] children=dir.listFiles();
+      if(children==null){new AlertDialog.Builder(this).setTitle("Pasta inacessível").setMessage(dir.getPath()).setPositiveButton("Voltar",(d,w)->openLocalPicker(rootDir,single)).show();return;}
+      ArrayList<File> options=new ArrayList<>();int pngCount=0;
+      for(File f:children){if(f.isDirectory()&&!f.getName().startsWith("."))options.add(f);else if(f.isFile()&&LocalPngFolder.isPng(f.getName())){pngCount++;if(single)options.add(f);}}
+      Collections.sort(options,(a,b)->a.isDirectory()!=b.isDirectory()?(a.isDirectory()?-1:1):a.getName().compareToIgnoreCase(b.getName()));
+      LinearLayout body=new LinearLayout(this);body.setOrientation(1);body.setPadding(dp(14),dp(8),dp(14),dp(4));
+      body.addView(label(dir.getPath(),12,MUTED));body.addView(label(pngCount+" PNGs nesta pasta",14,ACCENT));
+      EditText query=new EditText(this);query.setSingleLine(true);query.setHint(single?"Buscar pasta ou PNG":"Buscar subpasta");body.addView(query);
+      ListView list=new ListView(this);body.addView(list,new LinearLayout.LayoutParams(-1,dp(280)));
+      ArrayList<File> visible=new ArrayList<>();ArrayAdapter<String> names=new ArrayAdapter<>(this,android.R.layout.simple_list_item_1);list.setAdapter(names);
+      Runnable update=()->{visible.clear();names.clear();String q=query.getText().toString().trim().toLowerCase(Locale.ROOT);
+        ArrayList<String> labels=new ArrayList<>();if(!dir.equals(rootDir)){visible.add(dir.getParentFile());labels.add("↑  Voltar uma pasta");}
+        for(File f:options)if(f.getName().toLowerCase(Locale.ROOT).contains(q)){visible.add(f);labels.add((f.isDirectory()?"📁  ":"")+f.getName());}
+        names.addAll(labels);names.notifyDataSetChanged();};update.run();
+      query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){update.run();}public void afterTextChanged(Editable e){}});
+      AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle(single?"Escolher PNG":"Selecionar pasta").setView(body).setNegativeButton("Cancelar",null);
+      if(!single)b.setPositiveButton("Usar esta pasta",null);
+      AlertDialog dialog=b.create();dialog.show();
+      if(!single)dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{getPreferences(MODE_PRIVATE).edit().putString("last_png_folder",dir.getPath()).apply();dialog.dismiss();scanLocalFolder(dir);});
+      list.setOnItemClickListener((a,v,i,id)->{File f=visible.get(i);dialog.dismiss();if(f.isDirectory())openLocalPicker(f,single);else{getPreferences(MODE_PRIVATE).edit().putString("last_png_folder",dir.getPath()).apply();importSinglePng(Uri.fromFile(f));}});
+    }catch(Exception e){error(e);}
+  }
+  void scanLocalFolder(File dir){
+    final TextureDb bank=db;if(bank==null||txt==null)return;setBusy("Lendo arquivos da pasta diretamente…");
+    worker.execute(()->{try{
+      LocalPngFolder.Scan result=LocalPngFolder.scan(dir);ArrayList<FolderMatcher.Source> files=new ArrayList<>();
+      for(File f:result.pngs){if(cancel)throw new IOException("Operação cancelada");files.add(new FolderMatcher.Source(f.getName(),Uri.fromFile(f).toString(),null));}
+      finishFolderScan(bank,files,result.index==null?null:Uri.fromFile(result.index),"Leitura direta • "+dir.getName());
+    }catch(Throwable ex){error(ex);}});
   }
   void scanReplacementFolder(Uri tree){
     final TextureDb bank=db;if(bank==null||txt==null)return;setBusy("Cruzando nomes dos PNGs…");
@@ -220,20 +290,24 @@ public final class MainActivity extends Activity {
       try(Cursor c=getContentResolver().query(children,new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE},null,null,null)){
         if(c==null)throw new IOException("Pasta indisponível");
         while(c.moveToNext()){if(cancel)throw new IOException("Operação cancelada");String name=c.getString(1),mime=c.getString(2);if(name==null||DocumentsContract.Document.MIME_TYPE_DIR.equals(mime))continue;Uri uri=DocumentsContract.buildDocumentUriUsingTree(tree,c.getString(0));
-          if(name.equalsIgnoreCase("_indice.csv"))index=uri;else if(name.toLowerCase(Locale.ROOT).endsWith(".png"))files.add(new FolderMatcher.Source(name,uri.toString(),null));
+          if(name.equalsIgnoreCase("_indice.csv"))index=uri;else if(LocalPngFolder.isPng(name))files.add(new FolderMatcher.Source(name,uri.toString(),null));
           if(files.size()>50000)throw new IOException("Mais de 50 mil PNGs. Divida a pasta.");
         }}
-      if(files.isEmpty())throw new IOException("Nenhum PNG encontrado diretamente nesta pasta.");
-      Map<String,String> mapped=Collections.emptyMap();if(index!=null){try(InputStream in=getContentResolver().openInputStream(index)){mapped=FolderMatcher.readIndex(in);}}
-      ArrayList<FolderMatcher.Source> normalized=new ArrayList<>();for(FolderMatcher.Source f:files)normalized.add(new FolderMatcher.Source(f.file,f.location,mapped.get(FolderMatcher.normal(f.file))));
-      FolderMatcher.Plan plan=FolderMatcher.match(bank.entries,normalized);int done=0,total=plan.countReady();
-      for(FolderMatcher.Match m:plan.records){if(!m.ready())continue;if(cancel)throw new IOException("Operação cancelada");
-        try{pngHeader(m.source);if(!FolderMatcher.compatible(m))m.status="PROPORÇÃO DIFERENTE — PRESERVADA";}catch(Exception ex){m.status="PNG INVÁLIDO: "+String.valueOf(ex.getMessage());}
-        if(++done%32==0||done==total){int d=done;main.post(()->{if(progress!=null)progress.setMessage("Verificando PNGs: "+d+" / "+total);});}
-      }
-      if(cancel)throw new IOException("Operação cancelada");
-      main.post(()->{if(db!=bank){endBusy();return;}pendingBatch=plan;endBusy();showReplacementReport(plan,false,Collections.emptySet(),Collections.emptyMap());});
+      finishFolderScan(bank,files,index,"Seletor Android");
     }catch(Throwable ex){error(ex);}});
+  }
+  void finishFolderScan(TextureDb bank,ArrayList<FolderMatcher.Source> files,Uri index,String method)throws IOException{
+    if(files.isEmpty())throw new IOException("Nenhum PNG encontrado nesta pasta. Se o gerenciador mostra os arquivos, tente a opção Leitura direta.");
+    Map<String,String> mapped=Collections.emptyMap();String warning="";
+    if(index!=null){try(InputStream in=getContentResolver().openInputStream(index)){mapped=FolderMatcher.readIndex(in);}catch(IOException|RuntimeException ex){warning=" • índice CSV indisponível; usando nomes dos arquivos";}}
+    ArrayList<FolderMatcher.Source> normalized=new ArrayList<>();for(FolderMatcher.Source f:files)normalized.add(new FolderMatcher.Source(f.file,f.location,mapped.get(FolderMatcher.normal(f.file))));
+    FolderMatcher.Plan plan=FolderMatcher.match(bank.entries,normalized);plan.scanMethod=method+warning;int done=0,total=plan.countReady();
+    for(FolderMatcher.Match m:plan.records){if(!m.ready())continue;if(cancel)throw new IOException("Operação cancelada");
+      try{pngHeader(m.source);if(!FolderMatcher.compatible(m))m.status="PROPORÇÃO DIFERENTE — PRESERVADA";}catch(Exception ex){m.status="PNG INVÁLIDO: "+String.valueOf(ex.getMessage());}
+      if(++done%32==0||done==total){int d=done;main.post(()->{if(progress!=null)progress.setMessage("Verificando PNGs: "+d+" / "+total);});}
+    }
+    if(cancel)throw new IOException("Operação cancelada");
+    main.post(()->{if(db!=bank){endBusy();return;}pendingBatch=plan;endBusy();showReplacementReport(plan,false,Collections.emptySet(),Collections.emptyMap());});
   }
   void pngHeader(FolderMatcher.Source src)throws IOException{
     try(InputStream input=getContentResolver().openInputStream(Uri.parse(src.location))){
@@ -267,13 +341,14 @@ public final class MainActivity extends Activity {
     LinearLayout body=new LinearLayout(this);body.setOrientation(1);body.setPadding(dp(16),dp(8),dp(16),dp(4));
     int ready=plan.countReady(),replaced=finished?applied.size():ready;
     TextView summary=label(plan.pngCount+" PNGs na pasta  •  "+plan.records.size()+" texturas no banco\n"+replaced+(finished?" substituídas":" correspondentes")+"  •  "+(plan.records.size()-replaced)+(finished?" não substituídas":" sem substituição")+"\n"+(plan.pngCount-replaced)+" PNGs não utilizados",14,ACCENT);body.addView(summary);
+    if(!plan.scanMethod.isEmpty())body.addView(label(plan.scanMethod,11,MUTED));
     if(!finished)body.addView(label("Será criada uma cópia independente do banco aberto. Ajustes manuais pendentes não entram neste lote.",11,MUTED));
     TextView estimate=label("",12,MUTED);CheckBox hd=new CheckBox(this),alpha=new CheckBox(this);
     if(!finished){hd.setText("Manter HD dos PNGs quando compatível");hd.setTextColor(FG);hd.setChecked(keepBatchHD);body.addView(hd);alpha.setText("Usar transparência do PNG");alpha.setTextColor(FG);alpha.setChecked(useBatchAlpha);body.addView(alpha);body.addView(estimate);
       Runnable update=()->{keepBatchHD=hd.isChecked();useBatchAlpha=alpha.isChecked();for(FolderMatcher.Match m:plan.records)if(m.ready())m.scale=FolderMatcher.scale(m,keepBatchHD);long bytes=FolderMatcher.estimate(plan,keepBatchHD);estimate.setText("DAT estimado (limite 2 GB): "+(bytes/1048576)+" MB. "+(bytes>Integer.MAX_VALUE?"Reduza a resolução.":"Os originais não serão modificados."));};
       hd.setOnCheckedChangeListener((v,c)->update.run());alpha.setOnCheckedChangeListener((v,c)->update.run());update.run();
     }
-    TextView help=label("Toque em uma textura correspondente para comparar original e substituição.",12,MUTED);body.addView(help);
+    TextView help=label(!finished&&ready==0?"Nenhum PNG apto. Confira os motivos abaixo. Se a contagem estiver incompleta, volte e use Leitura direta.":"Toque em uma textura correspondente para comparar original e substituição.",12,MUTED);body.addView(help);
     Spinner filter=new Spinner(this);String[] modes={finished?"Substituídas":"Correspondentes","Não substituídas","PNGs não utilizados","Todas as texturas"};ArrayAdapter<String> filters=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,modes);filter.setAdapter(filters);body.addView(filter,new LinearLayout.LayoutParams(-1,dp(44)));
     EditText query=new EditText(this);query.setSingleLine();query.setTextColor(FG);query.setHintTextColor(MUTED);query.setHint("Buscar nome…");query.setTextSize(14);body.addView(query,new LinearLayout.LayoutParams(-1,dp(44)));
     final ArrayList<FolderMatcher.Match> rows=new ArrayList<>();
@@ -292,11 +367,12 @@ public final class MainActivity extends Activity {
     filter.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){load.run();}public void onNothingSelected(AdapterView<?> p){}});
     query.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){load.run();}public void afterTextChanged(Editable e){}});
     results.setOnItemClickListener((p,v,i,id)->{if(!busy){FolderMatcher.Match m=rows.get(i);if(m.entry!=null&&m.source!=null&&m.ready()&&(!finished||applied.contains(m.entry.index))){if(!finished)m.scale=FolderMatcher.scale(m,keepBatchHD);compareReplacement(m,finished,finished?lastBatchAlpha:useBatchAlpha);}else toast(batchStatus(m,finished,applied,failures));}});
-    body.addView(results,new LinearLayout.LayoutParams(-1,dp(250)));load.run();
+    body.addView(results,new LinearLayout.LayoutParams(-1,dp(200)));if(!finished&&ready==0)filter.setSelection(2);load.run();
     AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(finished?"Relatório final de substituição":"Conferir substituição em lote").setView(body).setNegativeButton(finished?"Fechar":"Cancelar",null);
-    if(!finished&&ready>0)builder.setPositiveButton("Aplicar e exportar",null);
+    if(!finished)builder.setPositiveButton("Executar ("+ready+")",null);
     AlertDialog dialog=builder.create();dialog.show();
-    if(!finished&&ready>0)dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{
+    if(!finished)dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{
+      if(ready==0){filter.setSelection(2);toast("Nenhuma correspondência válida. Confira os motivos ou use Leitura direta.");return;}
       if(FolderMatcher.estimate(plan,keepBatchHD)>Integer.MAX_VALUE){toast("DAT estimado acima de 2 GB. Desmarque HD ou use uma pasta menor.");return;}
       for(FolderMatcher.Match m:plan.records)if(m.ready())m.scale=FolderMatcher.scale(m,keepBatchHD);
       pendingBatch=plan;dialog.dismiss();Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivityForResult(intent,9);

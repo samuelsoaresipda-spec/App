@@ -16,7 +16,7 @@ final class FolderMatcher {
   }
   static final class Plan {
     final ArrayList<Match> records=new ArrayList<>(),unused=new ArrayList<>();
-    int pngCount;
+    int pngCount; String scanMethod="";
     List<Match> ready(){ArrayList<Match> list=new ArrayList<>();for(Match m:records)if(m.ready())list.add(m);return list;}
     int countReady(){int n=0;for(Match m:records)if(m.ready())n++;return n;}
   }
